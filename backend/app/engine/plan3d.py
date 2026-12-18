@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """3D global planning: 26-connected A* over a voxel grid.
 
 This is the true 3-D counterpart of ``global_plan.astar``.  The grid is
@@ -22,19 +22,20 @@ from .terrain import Terrain
 
 @dataclass(frozen=True)
 class Plan3DConfig:
-    xy_res: float = 2.0          # metres per horizontal cell
+    xy_res: float = 4.0          # metres per horizontal cell
     y_min: float = 4.0           # lowest altitude layer (m)
-    y_res: float = 4.0           # altitude step (m)
-    n_y: int = 24                # number of altitude layers
+    y_res: float = 6.0           # altitude step (m)
+    n_y: int = 50                # number of altitude layers
     safety: float = 5.0
     min_agl: float = 8.0
+    max_agl: float = 60.0        # low-altitude operation ceiling above ground
     flight_agl: float = 12.0
     obstacle_radius: float = 3.5
     w_climb: float = 0.6
     w_threat: float = 0.20
     w_slope: float = 0.10
     threat_range: float = 20.0
-    weight_h: float = 1.10        # slight weighted A* for tractability
+    weight_h: float = 1.60        # weighted A* for tractability
 
 
 @dataclass
@@ -121,6 +122,8 @@ def astar3d(
     def is_free(i: int, k: int, j: int) -> bool:
         y = ys[k]
         if y < terrain_at(i, j) + c.min_agl:
+            return False
+        if y > terrain_at(i, j) + c.max_agl:
             return False
         # inside the inflated crown column (horizontal) or within ``safety``
         # above the crown top (vertical) -> keep a 3-D safety margin

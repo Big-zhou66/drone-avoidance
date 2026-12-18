@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
-"""Benchmark: 2.5D A*+APF vs 3D A* vs pure APF (strict success)."""
+﻿# -*- coding: utf-8 -*-
+"""Benchmark: 3D A* vs 2.5D A*+APF vs pure APF on a dense scene (strict success)."""
 
 from __future__ import annotations
 
@@ -10,60 +10,50 @@ import numpy as np
 
 from .local_plan import LocalConfig, apf_track
 from .metrics import compute_metrics
-from .obstacles import distance_field, generate_trees, surface_distance
+from .obstacles import distance_field, generate_buildings, generate_trees, surface_distance
 from .plan3d import astar3d
 from .simulator import pick_endpoints, run_mission
 from .terrain import Terrain, TerrainConfig
 
 
-def _safe_metrics(traj, trees, arrived, speed=6.0, safety=5.0, radius=3.5):
-    return compute_metrics(
-        traj, trees, safety=safety, obstacle_radius=radius, speed=speed, arrived=arrived
-    )
-
-
-def run_benchmark(n_trials: int = 30, base_seed: int = 20261210, n_trees: int = 85) -> dict:
-    rows = {"2.5d_apf": [], "3d_astar": [], "pure_apf": []}
+def run_benchmark(n_trials: int = 30, base_seed: int = 20261210, n_trees: int = 260) -> dict:
+    rows = {"3d_astar": [], "2.5d_apf": [], "pure_apf": []}
 
     for i in range(n_trials):
         seed = base_seed + i
 
+        # ---- 3D A* (dense-scene planner) ---------------------------------
+        r3d = run_mission(seed=seed, n_trees=n_trees, n_buildings=8, n_birds=0, planner="3d")
+        rows["3d_astar"].append(r3d.get("metrics", {"success": False}))
+
+        # ---- 2.5D A* + APF ----------------------------------------------
+        r25 = run_mission(seed=seed, n_trees=n_trees, n_buildings=8, n_birds=0, planner="2.5d")
+        rows["2.5d_apf"].append(r25.get("metrics", {"success": False}))
+
+        # ---- pure APF, straight-line guide ------------------------------
         terrain = Terrain(TerrainConfig(seed=seed))
         trees = generate_trees(terrain, count=n_trees, seed=seed)
-        dist = distance_field(terrain, trees)
+        buildings = generate_buildings(terrain, trees, count=8, seed=seed)
+        obstacles = trees + buildings
+        dist = distance_field(terrain, obstacles)
         surf = surface_distance(dist, 3.5)
         start, goal = pick_endpoints(terrain, surf, 5.0)
-
-        # ---- 2.5D A* + APF ------------------------------------------------
-        r25 = run_mission(seed=seed, n_trees=n_trees)
-        if "metrics" in r25:
-            rows["2.5d_apf"].append(r25["metrics"])
-
-        # ---- 3D A* -------------------------------------------------------
-        r3 = astar3d(terrain, trees, start, goal)
-        if r3.success:
-            m = _safe_metrics(r3.path, trees, arrived=True)
-            m.replans = 0
-            rows["3d_astar"].append({**m.to_dict(), "plan_expanded": r3.expanded,
-                                     "plan_ms": round(r3.elapsed_ms, 1)})
-        else:
-            rows["3d_astar"].append({"success": False, "arrived": False,
-                                     "reason": r3.reason})
-
-        # ---- pure APF (no global guide) ----------------------------------
         loc = apf_track(
-            terrain, trees, [start, goal],
+            terrain, obstacles, [start, goal],
             flight_agl=12.0, cfg=LocalConfig(safety=5.0),
         )
-        m = _safe_metrics(loc.trajectory, trees, arrived=(loc.status == "arrived"))
+        m = compute_metrics(
+            loc.trajectory, obstacles, safety=5.0, obstacle_radius=3.5,
+            arrived=(loc.status == "arrived"),
+        )
         rows["pure_apf"].append({**m.to_dict(), "status": loc.status})
 
     def summarize(items):
         if not items:
             return {}
         succ = sum(1 for r in items if r.get("success"))
-        clr = [r["min_clearance"] for r in items if "min_clearance" in r]
-        ln = [r["path_length"] for r in items if "path_length" in r]
+        clr = [r["min_clearance"] for r in items if r.get("min_clearance") is not None]
+        ln = [r["path_length"] for r in items if r.get("path_length")]
         return {
             "trials": len(items),
             "strict_success_rate": round(100.0 * succ / len(items), 1),
@@ -79,7 +69,7 @@ def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--trials", type=int, default=30)
     p.add_argument("--seed", type=int, default=20261210)
-    p.add_argument("--trees", type=int, default=85)
+    p.add_argument("--trees", type=int, default=260)
     p.add_argument("--out", type=str, default="benchmark.json")
     args = p.parse_args()
 
@@ -91,8 +81,10 @@ def main() -> int:
     for k, s in res["summary"].items():
         if not s:
             continue
-        print(f"{k:<14}{s['trials']:>7}{s['strict_success_rate']:>15.1f}%"
-              f"{str(s['mean_min_clearance']):>17}{str(s['mean_path_length']):>14}")
+        print(
+            f"{k:<14}{s['trials']:>7}{s['strict_success_rate']:>15.1f}%"
+            f"{str(s['mean_min_clearance']):>17}{str(s['mean_path_length']):>14}"
+        )
     print("=" * 78)
 
     with open(args.out, "w", encoding="utf-8") as f:

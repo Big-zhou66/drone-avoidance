@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Planning API: runs the engine for the web console (M2 partial)."""
 
 from __future__ import annotations
@@ -15,12 +15,15 @@ router = APIRouter(prefix="/api", tags=["planning"])
 
 class PlanRequest(BaseModel):
     seed: int = Field(default=20261210)
-    trees: int = Field(default=85, ge=0, le=2000)
+    trees: int = Field(default=260, ge=0, le=2000)
+    buildings: int = Field(default=8, ge=0, le=100)
+    birds: int = Field(default=4, ge=0, le=20)
     start: list[float] | None = None          # [x, z]
     goal: list[float] | None = None
     safety: float = Field(default=5.0, ge=0)
     agl: float = Field(default=12.0, ge=2)
     smooth: bool = True
+    planner: str = "3d"
 
 
 def _downsample(matrix, step: int = 2):
@@ -33,9 +36,12 @@ def plan(req: PlanRequest):
         res = run_mission(
             seed=req.seed,
             n_trees=req.trees,
+            n_buildings=req.buildings,
+            n_birds=req.birds,
             flight_agl=req.agl,
             safety=req.safety,
             smooth=req.smooth,
+            planner=req.planner,
             start=tuple(req.start) if req.start else None,
             goal=tuple(req.goal) if req.goal else None,
         )
@@ -50,18 +56,22 @@ def plan(req: PlanRequest):
         "terrain": {
             "size": terrain.size,
             "extent": terrain.extent,
-            "heights": _downsample(terrain.heights),
+            "heights": _downsample(terrain.heights, 1),
         },
         "trees": [
             [round(o.x, 1), round(o.z, 1), round(o.ground, 1), round(o.radius, 1), round(o.height, 1)]
             for o in trees
         ],
+        "buildings": res.get("buildings", []),
+        "birds": res.get("birds", []),
+        "dynamic": res.get("dynamic", {}),
         "start": res["start"],
         "goal": res["goal"],
         "plan": res["plan"],
         "path": res.get("plan_path", []),
         "search": res.get("search", {}),
         "trajectory": res.get("trajectory", []),
+        "timeline": res.get("timeline", []),
         "decision": res.get("decision", {}),
         "metrics": res.get("metrics", {}),
     }

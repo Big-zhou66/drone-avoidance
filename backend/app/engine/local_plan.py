@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Local avoidance: improved artificial potential field (APF) path tracking."""
 
 from __future__ import annotations
@@ -15,8 +15,8 @@ from .terrain import Terrain
 @dataclass(frozen=True)
 class LocalConfig:
     k_att: float = 1.0
-    k_rep: float = 220.0
-    influence: float = 14.0
+    k_rep: float = 60.0
+    influence: float = 10.0
     step: float = 0.8
     lookahead: int = 4
     max_steps: int = 6000
@@ -27,6 +27,8 @@ class LocalConfig:
     waypoint_radius: float = 3.0
     escape_radius: float = 9.0      # when trapped, steer toward the goal
     escape_gain: float = 0.6
+    corridor: float = 14.0          # max allowed distance from the global path
+    k_corridor: float = 1.4         # pull-back gain
 
 
 @dataclass
@@ -68,6 +70,7 @@ def apf_track(
 
     ox = np.array([o.x for o in obstacles], dtype=np.float64)
     oz = np.array([o.z for o in obstacles], dtype=np.float64)
+    path_arr = np.array(path_xy, dtype=np.float64)
 
     traj: list[tuple[float, float, float]] = []
     forces: list[dict] = []
@@ -129,6 +132,15 @@ def apf_track(
             fz += ex / en
             fn = math.hypot(fx, fz)
             status = "zero-force"
+
+        # ---- corridor: pull back when drifting away from the global guide
+        d2 = (path_arr[:, 0] - px) ** 2 + (path_arr[:, 1] - pz) ** 2
+        kk = int(np.argmin(d2))
+        d_path = math.sqrt(float(d2[kk]))
+        if d_path > c.corridor:
+            fx += c.k_corridor * (path_arr[kk, 0] - px) / d_path
+            fz += c.k_corridor * (path_arr[kk, 1] - pz) / d_path
+            fn = math.hypot(fx, fz)
 
         if record_forces:
             forces.append(
