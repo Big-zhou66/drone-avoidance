@@ -445,6 +445,11 @@ onBeforeUnmount(stopPlay)
         <p>2D GRID · A* SEARCH VISUALIZER</p>
         <p class="formula">A*：f = g + h　（g 已走代价 · h 到终点预估）</p>
       </div>
+      <p class="labnote">
+        说明：这里是独立的 <b>2D A* 课堂演示</b>（JS 实现，不含地形、3D、动力学、电量）。
+        主系统的路线由后端 3D A* 引擎生成，结果可能不同。
+        <router-link to="/console">去仿真控制台 →</router-link>
+      </p>
 
       <section class="group">
         <h3>地图</h3>
@@ -540,6 +545,12 @@ onBeforeUnmount(stopPlay)
 .head h2 { font-size: 18px; color: #e6f1f6; }
 .head p { font-size: 10px; color: #6e8b99; letter-spacing: 1.2px; margin-top: 3px; }
 .head .formula { margin-top: 7px; font-size: 11px; color: #5d7c8c; letter-spacing: 0; }
+.labnote {
+  font-size: 11px; line-height: 1.6; color: #7f9dac;
+  background: #0a1118; border: 1px solid #1e2d3a; border-radius: 6px;
+  padding: 8px; margin-bottom: 10px;
+}
+.labnote a { color: #38e2d0; }
 .group h3 {
   font-size: 11px;
   color: #7fa0b0;

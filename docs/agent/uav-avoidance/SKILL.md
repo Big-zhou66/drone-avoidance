@@ -49,9 +49,14 @@ description: 低空无人机智能避障路径规划决策系统（山区环境�
 | 动态避障 | `resolve_birds` 在冲突前 10 步插入 6 s 悬停（悬停不改变几何，只拉长时间轴）；`bird_uncertainty` 默认 0.5 m 加到鸟半径 |
 | 禁飞区 | 2 个固定 NFZ 圆柱：(0,40,r30)、(60,-70,r26)，高 1000 m；`use_nfz` 可关 |
 | 感知 | `perception_range` 默认 0（全知）；>0 用 `plan_with_perception`：每前进 0.6·range 更新感知圈并重规划；NFZ 视为已知 |
-| 失效保护 | 低电/风不可行/规划失败 → `outcome="RETURN"`、`action="RTH"`，decision 含 RETURN 段；动态未解 → HOVER |
+| 失效保护 | 低电/风不可行/规划失败 → `outcome="RETURN"`、`action="RTH"`，decision 含 RETURN 段；动态未解 → HOVER；**决策级，不模拟空中返航航迹** |
 | 失败原因 | `failure_code` ∈ BATTERY/WIND/DYNAMIC/CLEARANCE/DYNAMICS/NO_SOLUTION/PERCEPTION；`failure_reason` 为中文带数字说明；控制台红框显示 |
+| 结果标签 | `outcome_label`（任务成功/中止任务并返航/悬停等待/任务失败）、`action_label`（继续执行/返航保护/悬停等待/中止任务） |
 | 感知失败原因 | 重规划起点被封堵或 max replans 时，会写明感知半径、每次滚动距离、所需探测距离（最大障碍半径+安全阈值+规划余量） |
+| 失败指标 | 无解时 path/time/energy/clearance/collision/smoothness 等全部 `null`（前端显示 —），`dynamic=null`，`bird_count` 保留；decision 段为 `[0,0,"RETURN","no safe plan"]` |
+| 3D 搜索采样 | `Plan3DResult.search_sample` ≤600；`result["search"]={"mode":"3d","order":[[x,y,z]…]}`（2.5D 仍为 `[x,z]` 格式） |
+| 感知采样 | 每次滚动重规划拼接 `search_sample`，取 ≤600 采样 |
+| 决策段 | `decision.summary().segments` 为 4 元组 `(t0,t1,行为,reason)`；行为 CRUISE/DETOUR/CLIMB/HOVER/RETURN；reason 英文（前端映射中文） |
 
 ## 指标口径（写论文必须一致）
 
@@ -103,12 +108,17 @@ description: 低空无人机智能避障路径规划决策系统（山区环境�
 9. **障碍半径不能统一 3.5 m**：树 5–7、建筑 8–14，统一半径会让净空被系统性高估
 10. **风场要调准**：3 m/s 风 + 1.5× 地形增益就能让 6 m/s 巡航在转弯处地速归零（wind_infeasible）；需空速补偿 + 合理限值
 11. **起飞段点序要由地到空**（写反会变成“降落”）；起降段要受爬升/下降率约束
+12. **2D 投影净空 ≠ 3D 净空**：俯视图若自己用 `hypot(x-tx,z-tz)-radius` 会得到 -0.8 m（飞越树顶），后端 3D 净空却是 9.19 m；现在 TopDownView 直接用 `data.metrics.min_clearance` 并标注“三维最小间距”
+13. **失败时不要用 0 当“未评估”**：`mark_no_solution` 的指标必须 `null`，前端 `—`；`dynamic=null` 但 `bird_count` 保留，否则页面出现“0 只飞鸟/0 m”误导
+14. **电量百分比口径**：`battery_pct = remaining / usable_wh`（100% = 可用 88.8 Wh），不是 / capacity（否则满电 100%、耗 12.7 Wh 会显示 68%，被当成 bug）
+15. **URL 参数**：`?preset=...&battery=20&perception=10&wind=8&view=top` 会覆盖表单并运行；localStorage v2 keys 存表单/结果/历史，改 schema 时改 key 版本
+16. **起点/终点判定**：点选命中树冠/建筑/禁飞区会拦截提示；最终坐标会吸附 4 m 规划网格（`0.18–0.34` 对角区域取点）
 
 ## 现实层（v4，2026-12-21）
 
 - `vehicle.py`：巡航 8 m/s、最大 15、加速度 2.5、侧向 2.5、爬升 4、下降 5、机体半径 0.5
 - `dynamic_timing`：曲率/爬升/加减速限速的速度剖面 + 逆风空速补偿（空速≤15，地速保持目标）
-- 电池：能量积分（Wh）、返航余量（25% usable）、`battery_ok`；`battery_soc` 可设起始电量
+- 电池：能量积分（Wh）、返航余量（25% usable = 22.2 Wh）、`battery_ok`；`battery_soc` 可设起始电量；**`battery_pct` 相对可用电量（100% = 88.8 Wh）**
 - 风场 `wind.py`：地形修正 + 坡面增速 + 迎风上升/背风下沉 + 剪切；默认 3 m/s @315°
 - 起降：`add_takeoff_landing` 垂直段（3 m 步长）
 - 安全：阈值 = safety + 机体半径；指标新增 `hull_clearance`
@@ -116,13 +126,15 @@ description: 低空无人机智能避障路径规划决策系统（山区环境�
 - 基准（260 树 / 8 建筑 / 2 NFZ / 30 种子 / 无鸟）：**3D 严格 100%、可行 100%**（净空 8.48 m、512.6 m、95.6 s、10.5 Wh）；2.5D+APF 严格 73.3% / 可行 30.0%；纯 APF 0%
 - 感知基准（80 m 传感器，5 种子）：任务成功 5/5，8–11 次重规划，规划累计 1.5 s 左右
 - 新增：NFZ 禁飞区、失效保护 `outcome/action`（RETURN/RTH/HOVER）、感知受限滚动重规划、飞鸟预测不确定性 0.5 m
-- 待办：通信/GNSS 遮挡（可选）、更强的飞鸟运动预测（当前匀速 + 裕度）
+- **UI v4.1**：左侧预设/风向/感知/高级场景（建筑、飞鸟、NFZ x/z/r）、运行按钮 sticky；右侧任务结论 + 失败原因 + 8 项指标 + 中文决策分段/触发原因 + 逐鸟最近距离 & 悬停时间线 + 现实约束 + 导出/历史；3D 搜索采样、Home、NFZ 标签；失败指标 `—`；localStorage 恢复/历史；URL 参数覆盖；算法实验室定位说明；俯视图用后端三维净空
+- 待办：通信/GNSS 遮挡（可选）、更强的飞鸟运动预测（当前匀速 + 裕度）、真实返航航迹模拟（当前 RTH 仅为决策/展示标签）
 
 ## 当前阶段（2026-12）
 
-- ✅ M0 骨架、M1 引擎（A*/3D/APF/决策/指标/benchmark）、M3 控制台（三视图 + 起终点设置 + 搜索动画）
-- ⚠️ M2 数据库/Celery 未接；M4 动态只做悬停、缺返航；M5 实验未接界面
-- ❌ 待补：无解→返航、密度 +50% 实验、50 次蒙特卡洛界面、对比/消融
+- ✅ M0 骨架、M1 引擎（A*/3D/APF/决策/指标/benchmark）
+- ✅ v4 现实层 + v4.1 控制台：现实约束、NFZ、感知滚动重规划、失效保护决策级、逐鸟/悬停时间线、3D 搜索采样、历史/导出/URL、布局重排
+- ⚠️ M2 数据库/Celery 未接；M4 动态只做悬停；**RTH 仅决策/展示标签（未模拟真实返航航迹）**；M5 实验未接界面
+- ❌ 待补：通信/GNSS 遮挡、真实返航航迹、密度 +50% 实验、50 次蒙特卡洛界面、对比/消融
 - 🔬 YOLO 样例已跑通（真实鸟图 2 只，90–115 ms/帧），未接入系统
 
 ## 资源参考（对标实现）

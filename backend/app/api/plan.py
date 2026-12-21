@@ -31,6 +31,7 @@ class PlanRequest(BaseModel):
     use_dynamics: bool = True
     use_takeoff: bool = True
     use_nfz: bool = True
+    nfz: list[list[float]] | None = None
     bird_uncertainty: float = Field(default=0.5, ge=0.0, le=5.0)
     perception_range: float = Field(default=0.0, ge=0.0, le=200.0)
     battery_soc: float = Field(default=1.0, ge=0.1, le=1.0)
@@ -42,6 +43,13 @@ def _downsample(matrix, step: int = 2):
 
 @router.post("/plan")
 def plan(req: PlanRequest):
+    nfz_zones = None
+    if req.nfz is not None:
+        nfz_zones = []
+        for zone in req.nfz:
+            if len(zone) != 3:
+                raise HTTPException(status_code=400, detail="nfz 每项必须是 [x, z, radius]")
+            nfz_zones.append((float(zone[0]), float(zone[1]), float(zone[2])))
     try:
         res = run_mission(
             seed=req.seed,
@@ -58,6 +66,7 @@ def plan(req: PlanRequest):
             use_dynamics=req.use_dynamics,
             use_takeoff=req.use_takeoff,
             use_nfz=req.use_nfz,
+            nfz_zones=nfz_zones,
             bird_uncertainty=req.bird_uncertainty,
             perception_range=req.perception_range,
             battery_soc=req.battery_soc,
@@ -65,7 +74,10 @@ def plan(req: PlanRequest):
             goal=tuple(req.goal) if req.goal else None,
         )
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        msg = str(exc)
+        if "no free" in msg:
+            msg = "场景没有可用的起降点（禁飞区或障碍物过多），请调整禁飞区/建筑/树木参数"
+        raise HTTPException(status_code=400, detail=msg) from exc
 
     terrain = Terrain(TerrainConfig(seed=req.seed))
     trees = generate_trees(terrain, count=req.trees, seed=req.seed)
@@ -82,6 +94,8 @@ def plan(req: PlanRequest):
             for o in trees
         ],
         "buildings": res.get("buildings", []),
+        "building_count": res.get("building_count", 0),
+        "bird_count": res.get("bird_count", 0),
         "nfz": res.get("nfz", []),
         "birds": res.get("birds", []),
         "dynamic": res.get("dynamic", {}),
@@ -95,6 +109,8 @@ def plan(req: PlanRequest):
         "decision": res.get("decision", {}),
         "outcome": res.get("outcome", ""),
         "action": res.get("action", ""),
+        "outcome_label": res.get("outcome_label", ""),
+        "action_label": res.get("action_label", ""),
         "outcome_reason": res.get("outcome_reason", ""),
         "failure_code": res.get("failure_code", ""),
         "failure_reason": res.get("failure_reason", ""),

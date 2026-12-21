@@ -1,39 +1,29 @@
 <template>
   <div class="topview">
     <canvas ref="canvasRef"></canvas>
-    <div class="cap" v-if="minClear != null">
-      最小间距 {{ minClear.toFixed(1) }} m
+    <div class="cap" v-if="minClearance != null">
+      三维最小间距 {{ minClearance.toFixed(1) }} m
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted, onBeforeUnmount, watch, computed } from 'vue'
+import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
 
 const props = defineProps({
   trees: { type: Array, default: () => [] },
   buildings: { type: Array, default: () => [] },
+  nfz: { type: Array, default: () => [] },
   path: { type: Array, default: () => [] },
   start: { type: Array, default: null },
   goal: { type: Array, default: null },
   safety: { type: Number, default: 5 },
   extent: { type: Number, default: 100 },
+  minClearance: { type: Number, default: null },
 })
 
 const canvasRef = ref(null)
 let observer = null
-
-const minClear = computed(() => {
-  if (!props.path?.length || !props.trees?.length) return null
-  let best = Infinity
-  for (const p of props.path) {
-    for (const t of props.trees) {
-      const d = Math.hypot(p[0] - t[0], p[2] - t[1]) - t[3]
-      if (d < best) best = d
-    }
-  }
-  return best
-})
 
 function draw() {
   const canvas = canvasRef.value
@@ -66,6 +56,21 @@ function draw() {
   ctx.strokeStyle = '#1e2d3a'
   ctx.lineWidth = 1
   ctx.strokeRect(cx - extent * scale, cy - extent * scale, extent * 2 * scale, extent * 2 * scale)
+
+  // no-fly zones
+  for (const n of props.nfz || []) {
+    const [px, pz] = toPx(n[0], n[1])
+    ctx.beginPath()
+    ctx.arc(px, pz, n[2] * scale, 0, Math.PI * 2)
+    ctx.fillStyle = 'rgba(255, 90, 90, 0.10)'
+    ctx.fill()
+    ctx.save()
+    ctx.setLineDash([5, 4])
+    ctx.strokeStyle = 'rgba(255, 107, 107, 0.85)'
+    ctx.lineWidth = 1.5
+    ctx.stroke()
+    ctx.restore()
+  }
 
   // buildings
   ctx.fillStyle = '#7f8f9c'
@@ -135,7 +140,7 @@ onMounted(() => {
 })
 
 watch(
-  () => [props.trees, props.buildings, props.path, props.start, props.goal, props.safety],
+  () => [props.trees, props.buildings, props.nfz, props.path, props.start, props.goal, props.safety],
   draw,
   { deep: true }
 )

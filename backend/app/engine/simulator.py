@@ -35,6 +35,29 @@ from .trajectory import chaikin, dynamic_timing, time_parameterize
 from .vehicle import VehicleConfig
 from .wind import WindConfig, wind_at
 
+OUTCOME_LABELS = {
+    "COMPLETE": "任务成功",
+    "RETURN": "中止任务并返航",
+    "HOVER": "悬停等待",
+    "ABORT": "任务失败",
+}
+ACTION_LABELS = {
+    "GO": "继续执行",
+    "RTH": "返航保护",
+    "HOLD": "悬停等待",
+    "ABORT": "中止任务",
+}
+
+
+def search_payload_3d(samples) -> dict:
+    return {
+        "mode": "3d",
+        "order": [
+            [round(float(x), 1), round(float(y), 1), round(float(z), 1)]
+            for x, y, z in (samples or [])
+        ],
+    }
+
 
 def pick_endpoints(
     terrain: Terrain,
@@ -150,8 +173,12 @@ def mark_no_solution(
 ) -> dict:
     """Fill a RETURN (RTH) outcome when no safe plan exists."""
     detail = failure_reason or reason
+    if "保护动作" not in detail:
+        detail = detail + "；保护动作：返航（RTH）"
     result["outcome"] = "RETURN"
     result["action"] = "RTH"
+    result["outcome_label"] = OUTCOME_LABELS["RETURN"]
+    result["action_label"] = ACTION_LABELS["RTH"]
     result["outcome_reason"] = detail
     result["failure_code"] = failure_code
     result["failure_reason"] = detail
@@ -159,10 +186,19 @@ def mark_no_solution(
         "success": False, "points": 0, "expanded": 0, "open_peak": 0,
         "cost": 0.0, "elapsed_ms": 0.0, "reason": reason,
     })
-    result["metrics"] = compute_metrics([], obstacles or [], safety=safety).to_dict()
+    md = compute_metrics([], obstacles or [], safety=safety).to_dict()
+    for k in (
+        "path_length", "flight_time", "energy", "min_clearance", "hull_clearance",
+        "collision_count", "smoothness", "max_speed", "max_accel", "max_lat_accel",
+        "max_climb", "max_descent", "max_jerk", "min_turn_radius", "wind_max", "battery_pct",
+    ):
+        md[k] = None
+    md["dynamic_ok"] = False
+    md["battery_ok"] = False
+    result["metrics"] = md
     result["decision"] = {
         "points": 0,
-        "segments": [[0, 0, "RETURN"]],
+        "segments": [[0, 0, "RETURN", "no safe plan"]],
         "unresolved": False,
         "action": "RTH",
         "reason": detail,
@@ -170,6 +206,7 @@ def mark_no_solution(
     result["trajectory"] = []
     result["timeline"] = []
     result["birds"] = []
+    result["dynamic"] = None
     return result
 
 
@@ -206,17 +243,26 @@ def plan_with_perception(
     expanded = 0
     elapsed = 0.0
     step_len = max(10.0, float(sensor_range) * 0.6)
+    search_pool: list[tuple[float, float, float]] = []
+
+    def _pack(reason: str) -> dict:
+        stride_s = max(1, len(search_pool) // 600)
+        return {
+            "replans": replans,
+            "reason": reason,
+            "expanded": expanded,
+            "elapsed_ms": elapsed,
+            "search_sample": search_pool[::stride_s][:600],
+        }
 
     for _ in range(max_replans + 1):
         subset = [obstacles[j] for j in sorted(known)]
         plan = astar3d(terrain, subset, cur, goal, cfg=cfg)
         expanded += plan.expanded
         elapsed += plan.elapsed_ms
+        search_pool.extend(plan.search_sample)
         if not plan.success:
-            return None, {
-                "replans": replans, "reason": plan.reason,
-                "expanded": expanded, "elapsed_ms": elapsed,
-            }
+            return None, _pack(plan.reason)
 
         path = plan.path
         # advance ~0.6 * sensor range along the current plan, then re-plan
@@ -237,17 +283,11 @@ def plan_with_perception(
                 known.add(j)
 
         if idx >= len(path) - 1:
-            return full, {
-                "replans": replans, "reason": "ok",
-                "expanded": expanded, "elapsed_ms": elapsed,
-            }
+            return full, _pack("ok")
         cur = (p[0], p[2])
         replans += 1
 
-    return None, {
-        "replans": replans, "reason": "max replans",
-        "expanded": expanded, "elapsed_ms": elapsed,
-    }
+    return None, _pack("max replans")
 
 
 def run_mission(
@@ -273,6 +313,7 @@ def run_mission(
     use_dynamics: bool = True,
     use_takeoff: bool = True,
     use_nfz: bool = True,
+    nfz_zones: list[tuple[float, float, float]] | None = None,
     bird_uncertainty: float = 0.5,
     perception_range: float = 0.0,
     battery_soc: float = 1.0,
@@ -282,7 +323,12 @@ def run_mission(
     buildings = generate_buildings(terrain, trees, count=n_buildings, seed=seed)
 
     # no-fly zones (geofence): tall cylinders the planner must stay outside of
-    nfz_zones = [(0.0, 40.0, 30.0), (60.0, -70.0, 26.0)] if use_nfz else []
+    if nfz_zones is None:
+        nfz_zones = [(0.0, 40.0, 30.0), (60.0, -70.0, 26.0)] if use_nfz else []
+    else:
+        nfz_zones = [
+            (float(x), float(z), float(r)) for (x, z, r) in nfz_zones if float(r) > 0.5
+        ]
     nfz = [
         Obstacle(kind="NFZ", x=x, z=z, ground=0.0, radius=r, height=1000.0)
         for (x, z, r) in nfz_zones
@@ -294,6 +340,7 @@ def run_mission(
     vcfg = replace(vcfg, cruise_speed=speed, start_soc=battery_soc)
     wcfg = WindConfig(speed=wind_speed, direction_deg=wind_dir)
     safety_eff = safety + vcfg.radius
+    sensor_min = max((o.radius for o in obstacles if o.kind != "NFZ"), default=0.0) + safety_eff + 4.5
 
     if start is None or goal is None:
         start, goal = pick_endpoints(terrain, surf, safety_eff, obstacles=obstacles)
@@ -307,6 +354,7 @@ def run_mission(
         "terrain": terrain.summary(),
         "tree_count": len(trees),
         "building_count": len(buildings),
+        "bird_count": int(n_birds),
         "buildings": [
             [round(o.x, 1), round(o.z, 1), round(o.ground, 1), round(o.radius, 1), round(o.height, 1)]
             for o in buildings
@@ -320,6 +368,7 @@ def run_mission(
             "requested": float(safety),
             "effective": float(safety_eff),
             "vehicle_radius": float(vcfg.radius),
+            "sensor_min": round(float(sensor_min), 2),
         },
         "realism": {
             "dynamics": bool(use_dynamics),
@@ -327,6 +376,7 @@ def run_mission(
             "takeoff_landing": bool(use_takeoff),
             "battery_soc": float(battery_soc),
             "perception_range": float(perception_range),
+            "bird_uncertainty": float(bird_uncertainty),
         },
     }
 
@@ -361,11 +411,13 @@ def run_mission(
                         "感知受限规划失败：" + _why + _extra
                         + "；建议调大感知半径或设为 0（全知）"
                     )
+                result["search"] = search_payload_3d(pstats.get("search_sample", []))
                 return mark_no_solution(
                     result, detail, obstacles, safety_eff,
                     failure_code="PERCEPTION", failure_reason=detail,
                 )
             traj = [tuple(p) for p in ppath]
+            search_sample = pstats.get("search_sample", [])
             plan_path = ppath
             result["plan"] = {
                 "success": True,
@@ -382,6 +434,7 @@ def run_mission(
             plan3d = astar3d(terrain, obstacles, start, goal, cfg=Plan3DConfig(safety=safety_eff))
             result["plan"] = plan3d.summary()
             if not plan3d.success:
+                result["search"] = search_payload_3d(plan3d.search_sample)
                 return mark_no_solution(
                     result,
                     "no solution: " + str(plan3d.reason),
@@ -391,6 +444,7 @@ def run_mission(
                     failure_reason="无路径（3D A*）：" + plan_reason_cn(plan3d.reason),
                 )
             traj = [tuple(p) for p in plan3d.path]
+            search_sample = plan3d.search_sample
             plan_path = plan3d.path
             result["local"] = {"status": "arrived", "replans": 0, "min_clearance": None}
 
@@ -398,7 +452,7 @@ def run_mission(
             traj = chaikin(traj, iterations=1)
         result["plan_path"] = [[round(x, 2), round(y, 2), round(z, 2)] for x, y, z in plan_path]
         result["plan_xy"] = [[round(x, 2), round(z, 2)] for x, y, z in plan_path]
-        result["search"] = {}
+        result["search"] = search_payload_3d(search_sample) if search_sample else {}
     else:
         plan = astar(
             terrain,
@@ -520,7 +574,7 @@ def run_mission(
     metrics.wind_infeasible = bool(profile.get("wind_infeasible", False))
 
     remaining_wh = vcfg.start_wh - energy_wh
-    metrics.battery_pct = 100.0 * remaining_wh / max(vcfg.battery_capacity_wh, 1e-6)
+    metrics.battery_pct = 100.0 * remaining_wh / max(vcfg.usable_wh, 1e-6)
     metrics.battery_ok = bool(remaining_wh >= vcfg.reserve_wh - 1e-6)
 
     tol = 1.05
@@ -544,7 +598,8 @@ def run_mission(
         nseg = int(profile.get("wind_infeasible_segments", 0))
         why = (
             f"风场超出机体能力：{nseg} 个航段在逆风/上升气流下地速不足"
-            f"（最大风速 {metrics.wind_max:.1f} m/s，最大空速 {metrics.max_speed:.1f} m/s）"
+            f"（最大风速 {metrics.wind_max:.1f} m/s，最大空速 {metrics.max_speed:.1f} m/s）；"
+            "保护动作：中止任务并返航（RTH）"
         )
     elif not metrics.battery_ok:
         outcome, action = "RETURN", "RTH"
@@ -552,7 +607,7 @@ def run_mission(
         why = (
             f"电量不足：到达后预计剩余 {metrics.battery_pct:.1f}%（{remaining_wh:.1f} Wh），"
             f"低于返航余量 {vcfg.reserve_wh:.1f} Wh（可用电量 {vcfg.usable_wh:.1f} Wh 的 "
-            f"{vcfg.battery_reserve_frac * 100:.0f}%）"
+            f"{vcfg.battery_reserve_frac * 100:.0f}%）；保护动作：中止任务并返航（RTH）"
         )
     elif bool(dynamic.get("unresolved", False)):
         outcome, action = "HOVER", "HOLD"
@@ -560,14 +615,16 @@ def run_mission(
         nconf = len(dynamic.get("events", []))
         why = (
             f"飞鸟冲突未消解：仍有 {nconf} 个冲突事件（最小距离 "
-            f"{dynamic.get('min_distance')} m，阈值 {safety_eff:.1f} m）"
+            f"{dynamic.get('min_distance')} m，阈值 {safety_eff:.1f} m）；"
+            "保护动作：悬停等待（HOLD）"
         )
     elif not metrics.success:
         outcome, action = "ABORT", "ABORT"
         failure_code = "CLEARANCE"
         why = (
             f"安全净空不足：全程最小间距 {metrics.min_clearance:.2f} m，"
-            f"低于阈值 {safety_eff:.2f} m（安全距离 {safety:.1f} + 机体半径 {vcfg.radius:.1f}）"
+            f"低于阈值 {safety_eff:.2f} m（安全距离 {safety:.1f} + 机体半径 {vcfg.radius:.1f}）；"
+            "保护动作：中止任务（ABORT）"
         )
     elif not metrics.dynamic_ok:
         outcome, action = "ABORT", "ABORT"
@@ -585,7 +642,10 @@ def run_mission(
             parts.append(f"爬升率 {metrics.max_climb:.1f} > {vcfg.max_climb_rate:.1f} m/s")
         if metrics.max_descent > vcfg.max_descent_rate * 1.3 + 1e-6:
             parts.append(f"下降率 {metrics.max_descent:.1f} > {vcfg.max_descent_rate:.1f} m/s")
-        why = "动力学超限：" + ("，".join(parts) if parts else "约束未满足")
+        why = (
+            "动力学超限：" + ("，".join(parts) if parts else "约束未满足")
+            + "；保护动作：中止任务（ABORT）"
+        )
     else:
         outcome, action = "COMPLETE", "GO"
         why = "任务完成"
@@ -595,6 +655,8 @@ def run_mission(
     result["outcome_reason"] = why
     result["failure_code"] = failure_code
     result["failure_reason"] = "" if outcome == "COMPLETE" else why
+    result["outcome_label"] = OUTCOME_LABELS.get(outcome, outcome)
+    result["action_label"] = ACTION_LABELS.get(action, action)
 
     dec = decision.summary()
     dec["action"] = action

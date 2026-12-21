@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """3D global planning: 26-connected A* over a voxel grid.
 
 This is the true 3-D counterpart of ``global_plan.astar``.  The grid is
@@ -47,6 +47,7 @@ class Plan3DResult:
     elapsed_ms: float = 0.0
     success: bool = False
     reason: str = ""
+    search_sample: list[tuple[float, float, float]] = field(default_factory=list)
 
     def summary(self) -> dict:
         return {
@@ -168,6 +169,7 @@ def astar3d(
     open_peak = 1
     expanded = 0
     found = False
+    visited: list[tuple[float, float, float]] = []
 
     while open_q:
         f, i, k, j = heapq.heappop(open_q)
@@ -175,6 +177,7 @@ def astar3d(
             continue
         closed.add((i, k, j))
         expanded += 1
+        visited.append((float(xs[i]), float(ys[k]), float(xs[j])))
 
         if (i, k, j) == (gi, gk, gj):
             found = True
@@ -208,11 +211,14 @@ def astar3d(
         open_peak = max(open_peak, len(open_q))
 
     elapsed = (time.perf_counter() - t0) * 1000.0
+    stride = max(1, len(visited) // 600)
+    search_sample = visited[::stride][:600]
 
     if not found:
         return Plan3DResult(
             expanded=expanded, open_peak=open_peak,
             elapsed_ms=elapsed, success=False, reason="unreachable",
+            search_sample=search_sample,
         )
 
     cells = [(gi, gk, gj)]
@@ -232,4 +238,5 @@ def astar3d(
         elapsed_ms=elapsed,
         success=True,
         reason="ok",
+        search_sample=search_sample,
     )

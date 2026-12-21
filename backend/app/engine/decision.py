@@ -49,7 +49,7 @@ class DecisionResult:
     def summary(self) -> dict:
         return {
             "points": len(self.risk_points),
-            "segments": [(round(s.start_t, 1), round(s.end_t, 1), s.behavior) for s in self.segments],
+            "segments": [(round(s.start_t, 1), round(s.end_t, 1), s.behavior, s.reason) for s in self.segments],
             "unresolved": self.unresolved,
         }
 

@@ -144,9 +144,23 @@ class TestReality(unittest.TestCase):
         rn = run_mission(seed=20261210, n_birds=0, start=(0.0, 40.0), goal=(125.0, 105.0))
         self.assertFalse(rn["plan"]["success"])
         self.assertEqual(rn["outcome"], "RETURN")
-        self.assertIn([0, 0, "RETURN"], rn["decision"]["segments"])
+        self.assertEqual(rn["decision"]["segments"][0][:3], [0, 0, "RETURN"])
         self.assertEqual(rn["failure_code"], "NO_SOLUTION")
         self.assertIn("无路径", rn["failure_reason"])
+        self.assertIn("保护动作", rn["failure_reason"])
+        self.assertIsNone(rn["metrics"]["min_clearance"])
+        self.assertIsNone(rn["metrics"]["path_length"])
+        self.assertIsNone(rn["dynamic"])
+
+    def test_custom_nfz_and_search_sample(self):
+        r = run_mission(seed=20261210, n_birds=0, nfz_zones=[])
+        self.assertEqual(r["nfz"], [])
+        self.assertTrue(r["plan"]["success"])
+        self.assertEqual(r["search"]["mode"], "3d")
+        self.assertTrue(len(r["search"]["order"]) > 0)
+        self.assertEqual(r["outcome_label"], "任务成功")
+        self.assertEqual(r["action_label"], "继续执行")
+        self.assertIn("bird_count", r)
 
     def test_perception_failure_reason(self):
         r = run_mission(seed=20261210, n_birds=0, perception_range=10.0)

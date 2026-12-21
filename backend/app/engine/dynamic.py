@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """Dynamic obstacles (birds): straight-line motion and clearance assessment."""
 
 from __future__ import annotations
@@ -83,9 +83,10 @@ def assess_dynamic(
 ) -> dict:
     """Minimum distance between the UAV and every bird, plus risk events."""
     if not birds or not timed:
-        return {"min_distance": None, "events": []}
+        return {"min_distance": None, "events": [], "birds": []}
 
     events = []
+    bird_stats = []
     overall = 1e9
 
     for b in birds:
@@ -98,6 +99,11 @@ def assess_dynamic(
             if d < best_d:
                 best_d, best_t = d, t
         overall = min(overall, best_d)
+        bird_stats.append({
+            "bird_id": b.id,
+            "min_distance": round(float(best_d), 2),
+            "t": round(float(best_t), 2) if best_t is not None else None,
+        })
         if best_d < safety:
             events.append({
                 "bird_id": b.id,
@@ -108,6 +114,7 @@ def assess_dynamic(
     return {
         "min_distance": round(float(overall), 2),
         "events": events,
+        "birds": bird_stats,
     }
 
 
