@@ -1,7 +1,7 @@
 <template>
   <div class="profile">
     <canvas ref="canvasRef"></canvas>
-    <div class="cap" v-if="stats">最小净空 {{ stats.min.toFixed(1) }} m · 平均 {{ stats.avg.toFixed(1) }} m</div>
+    <div class="cap" v-if="stats">最小离地高度 {{ stats.min.toFixed(1) }} m · 平均 {{ stats.avg.toFixed(1) }} m</div>
   </div>
 </template>
 
@@ -161,7 +161,6 @@ function draw() {
   ctx.font = '11px Microsoft YaHei'
   ctx.fillText('0', padL - 4, padT + ph + 18)
   ctx.fillText(`${total.toFixed(0)} m`, padL + pw - 32, padT + ph + 18)
-  ctx.fillText('沿航迹累计距离', padL + pw / 2 - 40, padT + ph + 24)
 }
 
 onMounted(() => {

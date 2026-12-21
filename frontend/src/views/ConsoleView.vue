@@ -4,89 +4,82 @@
     <aside class="panel left">
       <h3>场景</h3>
       <div class="preset-row">
-        <button v-for="p in presets" :key="p.id" @click="applyPreset(p.id)" :title="p.title">{{ p.name }}</button>
+        <button v-for="p in presets" :key="p.id" @click="applyPreset(p.id)">{{ p.name }}</button>
       </div>
       <label>
         <span>随机种子</span>
         <div class="seed-row">
-          <input v-model.number="form.seed" type="number" />
+          <input v-model.number="form.seed" type="number" aria-label="随机种子" />
           <button class="mini" @click="randomSeed">随机</button>
         </div>
       </label>
       <label>
         <span>规划器</span>
-        <select v-model="form.planner">
-          <option value="3d">3D A*（密林推荐）</option>
-          <option value="2.5d">2.5D A* + APF（对照组）</option>
+        <select v-model="form.planner" aria-label="规划器">
+          <option value="3d">3D A*（推荐）</option>
+          <option value="2.5d">2.5D A* + APF（对照）</option>
         </select>
       </label>
-      <p class="hint">{{ plannerHint }}</p>
       <label>
         <span>树木数量 <b>{{ form.trees }}</b></span>
-        <input v-model.number="form.trees" type="range" min="0" max="500" step="10" />
+        <input v-model.number="form.trees" type="range" min="0" max="500" step="10" aria-label="树木数量" />
       </label>
       <label>
-        <span>安全距离 <b>{{ form.safety }} m</b></span>
-        <input v-model.number="form.safety" type="range" min="3" max="12" step="0.5" />
+        <span>安全距离（判定 {{ safetyThreshold }} m） <b>{{ form.safety }} m</b></span>
+        <input v-model.number="form.safety" type="range" min="3" max="12" step="0.5" aria-label="安全距离" />
       </label>
-      <p class="hint">判定阈值 = 安全距离 + 机体半径 0.5 m → <b>{{ safetyThreshold }} m</b>（指标里的最小间距按“中心→障碍表面”计）</p>
       <label>
         <span>基准风速 <b>{{ form.wind }} m/s</b></span>
-        <input v-model.number="form.wind" type="range" min="0" max="10" step="0.5" />
+        <input v-model.number="form.wind" type="range" min="0" max="10" step="0.5" aria-label="基准风速" />
       </label>
       <label>
         <span>风向（吹向方位角） <b>{{ form.windDir }}°</b></span>
-        <input v-model.number="form.windDir" type="range" min="0" max="355" step="5" />
+        <input v-model.number="form.windDir" type="range" min="0" max="355" step="5" aria-label="风向" />
       </label>
-      <p class="hint">风速/风向是 10 m 高度基准；实际风场会受地形坡度、迎风上升/背风下沉影响。</p>
       <label>
-        <span>初始电量 <b>{{ form.battery }}%</b></span>
-        <input v-model.number="form.battery" type="range" min="20" max="100" step="5" />
+        <span>初始可用电量 <b>{{ form.battery }}%</b></span>
+        <input v-model.number="form.battery" type="range" min="20" max="100" step="5" aria-label="初始可用电量" />
       </label>
-      <p class="hint">100% = 可用电量（{{ batteryInfo }}）；到达后剩余低于返航余量会触发中止返航。</p>
       <label>
-        <span>感知半径 <b>{{ form.perception === 0 ? "全知" : form.perception + " m" }}</b></span>
-        <input v-model.number="form.perception" type="range" min="0" max="150" step="5" />
+        <span>感知半径（≥{{ sensorMin }} m） <b :class="{ bad: form.perception > 0 && form.perception < sensorMin }">{{ form.perception === 0 ? "全知" : form.perception + " m" }}</b></span>
+        <input v-model.number="form.perception" type="range" min="0" max="150" step="5" aria-label="感知半径" />
       </label>
-      <p class="hint" :class="{ warn: form.perception > 0 && form.perception < sensorMin }">{{ perceptionHint }}</p>
       <label>
         <span>巡航高度 <b>{{ form.agl }} m</b></span>
-        <input v-model.number="form.agl" type="range" min="6" max="30" step="1" />
+        <input v-model.number="form.agl" type="range" min="6" max="30" step="1" aria-label="巡航高度" />
       </label>
 
       <details class="adv">
-        <summary>高级场景（建筑 / 飞鸟 / 禁飞区）</summary>
+        <summary>高级场景</summary>
         <label>
           <span>建筑数量 <b>{{ form.buildings }}</b></span>
-          <input v-model.number="form.buildings" type="range" min="0" max="40" step="1" />
+          <input v-model.number="form.buildings" type="range" min="0" max="40" step="1" aria-label="建筑数量" />
         </label>
         <label>
           <span>飞鸟数量 <b>{{ form.birds }}</b></span>
-          <input v-model.number="form.birds" type="range" min="0" max="20" step="1" />
+          <input v-model.number="form.birds" type="range" min="0" max="20" step="1" aria-label="飞鸟数量" />
         </label>
-        <label class="check-line"><input v-model="form.nfzOn" type="checkbox" /> 启用禁飞区</label>
+        <label class="check-line"><input v-model="form.nfzOn" type="checkbox" aria-label="启用禁飞区" /> 启用禁飞区</label>
         <div class="nfz-edit" v-if="form.nfzOn">
+          <div class="nfz-head"><span></span><span>x</span><span>z</span><span>r</span></div>
           <div class="nfz-row" v-for="(z, i) in form.nfz" :key="i">
-            <span>NFZ{{ i + 1 }}</span>
-            <input v-model.number="z.x" type="number" step="5" title="中心 x" />
-            <input v-model.number="z.z" type="number" step="5" title="中心 z" />
-            <input v-model.number="z.r" type="number" min="1" step="1" title="半径" />
+            <span>禁飞区{{ i + 1 }}</span>
+            <input v-model.number="z.x" type="number" step="5" :aria-label="'禁飞区' + (i + 1) + '中心 x'" />
+            <input v-model.number="z.z" type="number" step="5" :aria-label="'禁飞区' + (i + 1) + '中心 z'" />
+            <input v-model.number="z.r" type="number" min="1" step="1" :aria-label="'禁飞区' + (i + 1) + '半径'" />
           </div>
-          <p class="hint">顺序为 x / z / 半径（单位 m），超出地图的禁飞区会失效。</p>
         </div>
       </details>
 
       <h3>起点 / 终点</h3>
       <div class="pick-row">
         <button :class="{ active: pickMode === 'start' }" @click="pickMode = 'start'">
-          <i class="dot green"></i> 设置起点 / Home
+          <i class="dot green"></i> 设置起点
         </button>
         <button :class="{ active: pickMode === 'goal' }" @click="pickMode = 'goal'">
           <i class="dot red"></i> 设置终点
         </button>
       </div>
-      <p class="hint" v-if="pickMode">点击地面选择{{ pickMode === 'start' ? '起点' : '终点' }}</p>
-      <p class="hint" v-else>在三维场景点击地面选点；起点同时是 Home/返航点；选定坐标会吸附到 4 m 规划网格。</p>
       <div class="coords">
         <span>起点 / Home {{ coords(start) }}</span>
         <span>终点 {{ coords(goal) }}</span>
@@ -113,17 +106,13 @@
         <button @click="setCamera('top')">俯视</button>
         <button @click="setCamera('side')">侧视</button>
       </div>
-      <div class="stage-story" v-if="data && viewMode === 'global'">
-        {{ data.trees.length }} 棵树 · {{ data.buildings?.length || 0 }} 栋建筑 · {{ data.bird_count ?? 0 }} 只飞鸟 · {{ data.nfz?.length || 0 }} 个禁飞区 → {{ data.plan?.success ? '自动规划一条安全航线' : '规划失败（原因见右侧）' }}
-      </div>
-      <div class="stage-hint" v-if="pickMode">
-        正在拾取{{ pickMode === 'start' ? '起点' : '终点' }}…
+      <div class="pick-state" v-if="pickMode">
+        选择{{ pickMode === 'start' ? '起点' : '终点' }}
       </div>
       <div class="stage-badge" v-if="data">
         <span :class="data.plan?.success ? 'ok' : 'bad'">● {{ data.plan?.success ? '规划完成' : '规划失败' }}</span>
         <span v-if="data.plan?.success">{{ data.plan.expanded }} 节点</span>
         <span v-if="data.plan?.success">{{ data.plan.elapsed_ms }} ms</span>
-        <span v-else>原因见右侧</span>
       </div>
       <div ref="stageRef" class="canvas-host" v-show="viewMode === 'global'"></div>
       <TopDownView
@@ -150,7 +139,6 @@
       <div class="verdict" v-if="data" :class="verdict?.cls">
         <span>任务结论</span>
         <b>{{ verdict?.text }}</b>
-        <em>{{ verdict?.note }}</em>
       </div>
       <div class="fail-banner" v-if="data && data.outcome && data.outcome !== 'COMPLETE'">
         <b>{{ failureTitle }}</b>
@@ -158,96 +146,90 @@
       </div>
       <div class="metrics" v-if="data">
         <div class="metric" :class="data.metrics.success ? 'pass' : 'fail'">
-          <span>避障结果</span>
+          <span>避障</span>
           <b>{{ data.metrics.success ? '成功' : '失败' }}</b>
-          <em>到达且全程净空达标</em>
         </div>
         <div class="metric" :class="data.metrics.feasible ? 'pass' : 'fail'">
-          <span>综合可行</span>
+          <span>任务可行</span>
           <b>{{ data.metrics.feasible ? '可行' : '不可行' }}</b>
-          <em>避障 + 动力学 + 电量 + 风场</em>
         </div>
         <div class="metric">
-          <span>最小间距</span>
+          <span>最小间距（阈值 {{ fmt(data.safety?.effective, 'm') }}）</span>
           <b>{{ fmt(data.metrics.min_clearance, 'm') }}</b>
-          <em>中心→障碍表面；判定阈值 {{ fmt(data.safety?.effective, 'm') }}</em>
         </div>
         <div class="metric">
           <span>机体净空</span>
           <b>{{ fmt(data.metrics.hull_clearance, 'm') }}</b>
-          <em>= 最小间距 − 机体半径 0.5 m</em>
         </div>
         <div class="metric">
-          <span>碰撞次数</span>
-          <b>{{ fmt(data.metrics.collision_count) }}</b>
-          <em>要求 0 次</em>
-        </div>
-        <div class="metric">
-          <span>路径长度</span>
+          <span>路径（直飞 {{ directDist?.toFixed(0) }} m）</span>
           <b>{{ fmt(data.metrics.path_length, 'm') }}</b>
-          <em>直飞 {{ directDist?.toFixed(0) }} m</em>
         </div>
         <div class="metric">
           <span>飞行时间</span>
           <b>{{ fmt(data.metrics.flight_time, 's') }}</b>
         </div>
         <div class="metric">
-          <span>能耗 / 剩余电量</span>
-          <b>{{ fmt(data.metrics.energy, 'Wh') }} / {{ fmt(data.metrics.battery_pct, '%') }}</b>
-          <em>100% = 可用电量；返航预留 {{ data.vehicle?.reserve_wh ?? 22.2 }} Wh</em>
+          <span>能耗</span>
+          <b>{{ fmt(data.metrics.energy, 'Wh') }}</b>
+        </div>
+        <div class="metric">
+          <span>剩余可用电量</span>
+          <b>{{ fmt(data.metrics.battery_pct, '%') }}</b>
         </div>
       </div>
-      <p class="hint" v-else>点击「运行规划」查看指标</p>
-      <p class="hint delta" v-if="lastDelta">相比上一轮：{{ lastDelta }}</p>
+      <p class="empty" v-else>暂无结果</p>
+      <p class="delta" v-if="lastDelta">相比上一轮：{{ lastDelta }}</p>
 
-      <h3>决策分段</h3>
-      <p class="hint" v-if="segments.length">CRUISE 巡航 · DETOUR 绕行 · HOVER 悬停 · RETURN 返航/中止；依据为逐点 TTC 与净空</p>
-      <div class="segments" v-if="segments.length">
-        <div class="seg" v-for="(s, i) in segments" :key="i">
-          <div class="seg-main">
-            <span class="seg-beh" :class="s[2].toLowerCase()">{{ behaviorCn(s[2]) }} <small>{{ s[2] }}</small></span>
-            <span class="seg-why">{{ reasonCn(s[3]) }}</span>
-          </div>
-          <span class="seg-time">{{ segTime(s) }}</span>
-        </div>
-      </div>
-      <p class="hint" v-else>暂无决策数据</p>
-
-      <h3>动态障碍</h3>
-      <div class="dynamic" v-if="data?.dynamic">
-        <div class="dyn-row"><span>飞鸟</span><b>{{ data.bird_count ?? 0 }} 只</b></div>
-        <div class="dyn-row"><span>最小距离</span><b>{{ fmt(data.dynamic.min_distance, 'm') }}</b></div>
-        <div class="dyn-row"><span>悬停避让</span><b>{{ data.dynamic.hover_log?.length || 0 }} 次</b></div>
-        <div class="dyn-row"><span>状态</span><b :class="data.dynamic.resolved ? 'ok' : 'bad'">{{ data.dynamic.resolved ? '已避让' : '仍有冲突' }}</b></div>
-        <div class="dyn-sub" v-if="data.dynamic.birds?.length">
-          <div class="dyn-row" v-for="b in data.dynamic.birds" :key="b.bird_id">
-            <span>鸟 #{{ b.bird_id }} 最近距离</span>
-            <b>{{ fmt(b.min_distance, 'm') }} @ {{ fmt(b.t, 's') }}</b>
+      <template v-if="segments.length">
+        <h3>决策分段</h3>
+        <div class="segments">
+          <div class="seg" v-for="(s, i) in segments" :key="i">
+            <div class="seg-main">
+              <span class="seg-beh" :class="s[2].toLowerCase()">{{ behaviorCn(s[2]) }}</span>
+              <span class="seg-why">{{ reasonCn(s[3]) }}</span>
+            </div>
+            <span class="seg-time">{{ segTime(s) }}</span>
           </div>
         </div>
-        <div class="dyn-sub" v-if="data.dynamic.hover_log?.length">
-          <div class="dyn-row" v-for="(h, i) in data.dynamic.hover_log" :key="'h' + i">
-            <span>悬停：鸟 #{{ h.bird_id }}</span>
-            <b>{{ fmt(h.t_hover, 's') }} 起 · {{ fmt(h.duration, 's') }}</b>
+      </template>
+
+      <template v-if="data?.dynamic">
+        <h3>动态障碍</h3>
+        <div class="dynamic">
+          <div class="dyn-row"><span>飞鸟</span><b>{{ data.bird_count ?? 0 }} 只</b></div>
+          <div class="dyn-row"><span>最小距离</span><b>{{ fmt(data.dynamic.min_distance, 'm') }}</b></div>
+          <div class="dyn-row"><span>悬停避让</span><b>{{ data.dynamic.hover_log?.length || 0 }} 次</b></div>
+          <div class="dyn-row"><span>状态</span><b :class="data.dynamic.resolved ? 'ok' : 'bad'">{{ data.dynamic.resolved ? '已避让' : '仍有冲突' }}</b></div>
+          <div class="dyn-sub" v-if="data.dynamic.birds?.length">
+            <div class="dyn-row" v-for="b in data.dynamic.birds" :key="b.bird_id">
+              <span>鸟 #{{ b.bird_id }} 最近距离</span>
+              <b>{{ fmt(b.min_distance, 'm') }} @ {{ fmt(b.t, 's') }}</b>
+            </div>
+          </div>
+          <div class="dyn-sub" v-if="data.dynamic.hover_log?.length">
+            <div class="dyn-row" v-for="(h, i) in data.dynamic.hover_log" :key="'h' + i">
+              <span>悬停：鸟 #{{ h.bird_id }}</span>
+              <b>{{ fmt(h.t_hover, 's') }} 起 · {{ fmt(h.duration, 's') }}</b>
+            </div>
           </div>
         </div>
-      </div>
-      <p class="hint" v-else-if="data">动态障碍未评估（规划失败或任务未起飞）。</p>
+      </template>
 
-      <h3>现实约束</h3>
-      <div class="dynamic" v-if="data?.metrics">
-        <div class="dyn-row"><span>感知半径（实际）</span><b>{{ data.realism?.perception_range ? data.realism.perception_range + ' m' : '全知' }}</b></div>
-        <div class="dyn-row"><span>最大空速</span><b>{{ fmt(data.metrics.max_speed, 'm/s') }}</b></div>
-        <div class="dyn-row"><span>最大侧向加速度</span><b>{{ fmt(data.metrics.max_lat_accel, 'm/s²') }}</b></div>
-        <div class="dyn-row"><span>最大爬升 / 下降</span><b>{{ fmt(data.metrics.max_climb, 'm/s') }} / {{ fmt(data.metrics.max_descent, 'm/s') }}</b></div>
-        <div class="dyn-row"><span>动态可行</span><b :class="data.metrics.dynamic_ok ? 'ok' : 'bad'">{{ fmtBool(data.metrics.dynamic_ok) }}</b></div>
-        <div class="dyn-row"><span>平滑度</span><b>{{ fmt(data.metrics.smoothness) }} rad/m</b></div>
-        <div class="dyn-row"><span>电池余量</span><b :class="data.metrics.battery_ok ? 'ok' : 'bad'">{{ data.metrics.battery_ok ? '充足' : '不足' }}</b></div>
-        <div class="dyn-row"><span>基准风 / 风向</span><b>{{ data.wind?.speed ?? 0 }} m/s · {{ data.wind?.direction_deg ?? 315 }}°</b></div>
-        <div class="dyn-row"><span>最大风速（含地形）</span><b>{{ fmt(data.metrics.wind_max, 'm/s') }}</b></div>
-        <div class="dyn-row"><span>风约束</span><b :class="!data.metrics.wind_infeasible ? 'ok' : 'bad'">{{ data.metrics.wind_infeasible ? '不可行' : '可行' }}</b></div>
-      </div>
-      <p class="hint">RTH 为决策级保护（中止任务并返航），当前不模拟空中返航轨迹。</p>
+      <template v-if="data?.metrics">
+        <h3>运行约束</h3>
+        <div class="dynamic">
+          <div class="dyn-row"><span>碰撞</span><b>{{ fmt(data.metrics.collision_count) }}</b></div>
+          <div class="dyn-row"><span>最大空速</span><b>{{ fmt(data.metrics.max_speed, 'm/s') }}</b></div>
+          <div class="dyn-row"><span>最大侧向加速度</span><b>{{ fmt(data.metrics.max_lat_accel, 'm/s²') }}</b></div>
+          <div class="dyn-row"><span>最大爬升 / 下降</span><b>{{ fmt(data.metrics.max_climb, 'm/s') }} / {{ fmt(data.metrics.max_descent, 'm/s') }}</b></div>
+          <div class="dyn-row"><span>平滑度</span><b>{{ fmt(data.metrics.smoothness) }} rad/m</b></div>
+          <div class="dyn-row"><span>最大风速（含地形）</span><b>{{ fmt(data.metrics.wind_max, 'm/s') }}</b></div>
+          <div class="dyn-row"><span>动力学可行</span><b :class="data.metrics.dynamic_ok ? 'ok' : 'bad'">{{ fmtBool(data.metrics.dynamic_ok) }}</b></div>
+          <div class="dyn-row"><span>风场可行</span><b :class="!data.metrics.wind_infeasible ? 'ok' : 'bad'">{{ data.metrics.wind_infeasible ? '否' : '是' }}</b></div>
+          <div class="dyn-row" v-if="data.outcome === 'RETURN'"><span>返航航迹</span><b>仅决策</b></div>
+        </div>
+      </template>
 
       <h3>导出 / 历史</h3>
       <div class="btn-row">
@@ -255,7 +237,7 @@
         <button class="ghost" @click="exportCsv" :disabled="!data">导出 CSV</button>
       </div>
       <details class="hist" v-if="history.length">
-        <summary>最近运行 {{ history.length }} 次（点击重跑）</summary>
+        <summary>最近运行 {{ history.length }} 次</summary>
         <div class="hist-row" v-for="(h, i) in history" :key="i">
           <div class="hist-main">
             <b :class="h.outcome === 'COMPLETE' ? 'ok' : 'bad'">{{ h.outcomeLabel || h.outcome }}</b>
@@ -265,20 +247,19 @@
           <button class="mini" @click="rerunHistory(h)">重跑</button>
         </div>
       </details>
-      <p class="hint" v-else>还没有历史记录。</p>
     </aside>
 
     <!-- ---------------- footer ---------------- -->
     <footer class="foot">
       <div class="legend">
-        <span><i class="sw path"></i>规划航迹（安全）</span>
-        <span><i class="sw direct"></i>直飞参考</span>
-        <span><i class="sw search"></i>搜索扩展</span>
-        <span><i class="sw tree"></i>障碍（树）</span>
+        <span><i class="sw path"></i>航迹</span>
+        <span><i class="sw direct"></i>直飞</span>
+        <span><i class="sw search"></i>搜索</span>
+        <span><i class="sw tree"></i>树</span>
         <span><i class="sw building"></i>建筑</span>
         <span><i class="sw bird"></i>飞鸟</span>
         <span><i class="sw nfz"></i>禁飞区</span>
-        <span><i class="sw start"></i>起点 / Home</span>
+        <span><i class="sw start"></i>起点</span>
         <span><i class="sw goal"></i>终点</span>
       </div>
       <div class="foot-info" v-if="data">
@@ -317,33 +298,17 @@ const DEFAULT_NFZ = () => [{ x: 0, z: 40, r: 30 }, { x: 60, z: -70, r: 26 }]
 const form = reactive({ ...DEFAULTS, nfz: DEFAULT_NFZ() })
 
 const presets = [
-  { id: 'default', name: '默认密林', title: 'v4：260 树 / 8 建筑 / 4 鸟 / 2 禁飞区', patch: { ...DEFAULTS } },
-  { id: 'open', name: '开阔', title: '60 树 / 4 建筑 / 2 鸟', patch: { trees: 60, buildings: 4, birds: 2 } },
-  { id: 'strongwind', name: '强风', title: '8 m/s 基准风（山脊处更强）', patch: { wind: 8, windDir: 315 } },
-  { id: 'lowbattery', name: '低电量', title: '20% 初始电量，验证中止返航保护', patch: { battery: 20 } },
-  { id: 'perception', name: '感知受限', title: '感知半径 60 m，滚动重规划', patch: { perception: 60 } },
-  { id: 'nonfz', name: '无禁飞区', title: '关闭两个禁飞区', patch: { nfzOn: false } },
-  { id: 'planner25d', name: '2.5D 对照', title: '2.5D A* + APF（对照组）', patch: { planner: '2.5d' } },
+  { id: 'default', name: '默认密林', patch: { ...DEFAULTS } },
+  { id: 'open', name: '开阔', patch: { trees: 60, buildings: 4, birds: 2 } },
+  { id: 'strongwind', name: '强风', patch: { wind: 8, windDir: 315 } },
+  { id: 'lowbattery', name: '低电量', patch: { battery: 20 } },
+  { id: 'perception', name: '感知受限', patch: { perception: 60 } },
+  { id: 'nonfz', name: '无禁飞区', patch: { nfzOn: false } },
+  { id: 'planner25d', name: '2.5D 对照', patch: { planner: '2.5d' } },
 ]
 
-const plannerHint = computed(() => (
-  form.planner === '3d'
-    ? '3D A*：4 m × 6 m 体素、26 邻域、加权启发；AGL 8–60 m，密林推荐。'
-    : '2.5D A* + APF：2D 栅格 A* 给全局引导，人工势场局部避障；对照组，密林下易绕圈并超出电量。'
-))
 const safetyThreshold = computed(() => (Number(form.safety) + 0.5).toFixed(1))
-const sensorMin = computed(() => data.value?.safety?.sensor_min ?? 22)
-const batteryInfo = computed(() => {
-  const v = data.value?.vehicle
-  return `可用 ${v?.usable_wh ?? 88.8} Wh（容量 111 Wh 的 80%），返航余量 ${v?.reserve_wh ?? 22.2} Wh（占可用电量的 25%）`
-})
-const perceptionHint = computed(() => {
-  if (!form.perception) return '0 = 全知地图（不限制感知）；低于当前场景建议值会失败。'
-  if (form.perception < sensorMin.value) {
-    return `低于当前场景建议值 ${sensorMin.value} m：未知障碍可能发现过晚，导致规划失败。`
-  }
-  return `当前场景建议 ≥ ${sensorMin.value} m（最大障碍半径 + 安全阈值 + 规划余量）。`
-})
+const sensorMin = computed(() => Math.round(data.value?.safety?.sensor_min ?? 22))
 
 function randomSeed() {
   form.seed = Math.floor(100000 + Math.random() * 900000)
@@ -426,16 +391,10 @@ const failureTitle = computed(() => {
 const verdict = computed(() => {
   const d = data.value
   if (!d) return null
-  if (d.outcome === 'COMPLETE') {
-    return { text: d.outcome_label || '任务成功', cls: 'ok', note: '安全到达；避障、动力学、电量、风场均达标' }
-  }
-  if (d.outcome === 'RETURN') {
-    return { text: d.outcome_label || '中止任务并返航', cls: 'bad', note: `保护动作：${d.action_label || '返航保护'}；原因见下方红框` }
-  }
-  if (d.outcome === 'HOVER') {
-    return { text: d.outcome_label || '悬停等待', cls: 'warn', note: `保护动作：${d.action_label || '悬停等待'}；原因见下方红框` }
-  }
-  return { text: d.outcome_label || '任务失败', cls: 'bad', note: `保护动作：${d.action_label || '中止任务'}；原因见下方红框` }
+  if (d.outcome === 'COMPLETE') return { text: d.outcome_label || '任务成功', cls: 'ok' }
+  if (d.outcome === 'RETURN') return { text: d.outcome_label || '中止任务并返航', cls: 'bad' }
+  if (d.outcome === 'HOVER') return { text: d.outcome_label || '悬停等待', cls: 'warn' }
+  return { text: d.outcome_label || '任务失败', cls: 'bad' }
 })
 
 const lastDelta = computed(() => {
@@ -1407,6 +1366,7 @@ onBeforeUnmount(() => {
 label { display: block; margin-bottom: 14px; font-size: 13px; color: #b9cad6; }
 label span { display: flex; justify-content: space-between; margin-bottom: 6px; }
 label b { color: #38e2d0; font-weight: 600; }
+label b.bad { color: #ff8a7a; }
 input[type="number"] {
   width: 100%;
   background: #0a1118;
@@ -1442,11 +1402,11 @@ select {
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
 .dot.green { background: #3ddc97; }
 .dot.red { background: #ff5d73; }
-.hint { font-size: 12px; color: #6f8797; margin: 6px 0; }
-.hint.delta {
+.delta {
   background: #0a1118; border: 1px solid #1e2d3a; border-radius: 6px;
-  padding: 6px 8px; color: #9fb6c3;
+  padding: 6px 8px; color: #9fb6c3; font-size: 12px; margin: 6px 0;
 }
+.empty { font-size: 12px; color: #6f8797; margin: 6px 0; }
 .coords { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #9fb6c3; margin: 8px 0; }
 
 .run {
@@ -1492,15 +1452,8 @@ select {
   font-size: 12px; padding: 5px 10px; border-radius: 6px; cursor: pointer;
 }
 .cam-tabs button:hover { color: #38e2d0; }
-
-.stage-story {
-  position: absolute; top: 96px; left: 50%; transform: translateX(-50%);
-  z-index: 3; font-size: 13px; color: #a9bfcd;
-  background: rgba(8, 16, 23, 0.78); padding: 6px 14px; border-radius: 16px;
-  pointer-events: none; white-space: nowrap;
-}
 .canvas-host { width: 100%; height: 100%; }
-.stage-hint {
+.pick-state {
   position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
   background: rgba(56, 226, 208, 0.14);
   border: 1px solid #2b6f6a;
@@ -1535,7 +1488,6 @@ select {
 }
 .metric span { display: block; font-size: 11px; color: #6f8797; margin-bottom: 4px; }
 .metric b { font-size: 16px; color: #dbe7ee; }
-.metric em { display: block; font-size: 10px; color: #6f8797; font-style: normal; margin-top: 4px; }
 .metric.pass { border-color: #2b6f6a; }
 .metric.pass b { color: #38e2d0; }
 .metric.fail { border-color: #7a3333; }
@@ -1577,7 +1529,7 @@ select {
 .sw.goal { background: #ff5d73; }
 .sw.nfz { background: #ff6b6b; opacity: 0.75; }
 
-/* ---- ergonomics: presets, hints, sticky run bar -------------------------- */
+/* ---- controls: presets, sticky run bar ---------------------------------- */
 .preset-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 .preset-row button {
   background: #0a1118; border: 1px solid #22323f; color: #9fb6c3;
@@ -1615,8 +1567,11 @@ select {
 }
 .adv summary { cursor: pointer; font-size: 12px; color: #9fb6c3; }
 .adv label { margin: 10px 0 6px; font-size: 12px; }
-.adv .hint { margin-bottom: 2px; }
 .nfz-edit { margin-top: 8px; }
+.nfz-head {
+  display: grid; grid-template-columns: 34px 1fr 1fr 1fr; gap: 4px;
+  font-size: 10px; color: #6f8797; text-align: center; margin-bottom: 2px;
+}
 .nfz-row {
   display: grid; grid-template-columns: 34px 1fr 1fr 1fr; gap: 4px;
   align-items: center; margin-bottom: 4px;
@@ -1625,7 +1580,6 @@ select {
 .nfz-row input { padding: 4px 2px; font-size: 11px; min-width: 0; }
 .check-line { display: flex; align-items: center; gap: 6px; }
 .check-line input { width: auto; }
-.hint.warn { color: #ffb048; }
 
 .verdict {
   background: #0a1118; border: 1px solid #1e2d3a; border-radius: 10px;
@@ -1633,7 +1587,6 @@ select {
 }
 .verdict span { display: block; font-size: 11px; color: #6f8797; letter-spacing: 1px; margin-bottom: 4px; }
 .verdict b { font-size: 18px; color: #dbe7ee; }
-.verdict em { display: block; font-size: 11px; font-style: normal; color: #7f9dac; margin-top: 5px; line-height: 1.5; }
 .verdict.ok { border-color: #2b6f6a; }
 .verdict.ok b { color: #38e2d0; }
 .verdict.bad { border-color: #7a3333; }
@@ -1645,7 +1598,6 @@ select {
 .dyn-sub .dyn-row { background: #081017; font-size: 11px; padding: 6px 10px; }
 
 .seg-main { display: flex; flex-direction: column; gap: 2px; }
-.seg-beh small { font-size: 10px; font-weight: 400; color: #6f8797; margin-left: 4px; }
 .seg-why { font-size: 10px; color: #6f8797; }
 .seg-beh.return { color: #ff8a7a; }
 .seg-beh.climb { color: #5aa9e6; }
