@@ -1,7 +1,7 @@
 <template>
   <div class="profile">
     <canvas ref="canvasRef"></canvas>
-    <div class="cap" v-if="stats">最小离地高度 {{ stats.min.toFixed(1) }} m · 平均 {{ stats.avg.toFixed(1) }} m</div>
+    <div class="cap" v-if="showCaption && stats">最小离地高度 {{ stats.min.toFixed(1) }} m · 平均 {{ stats.avg.toFixed(1) }} m</div>
   </div>
 </template>
 
@@ -13,6 +13,8 @@ const props = defineProps({
   terrain: { type: Object, default: null },
   start: { type: Array, default: null },
   goal: { type: Array, default: null },
+  current: { type: Object, default: null },
+  showCaption: { type: Boolean, default: true },
 })
 
 const canvasRef = ref(null)
@@ -37,7 +39,7 @@ const series = computed(() => {
   for (let i = 0; i < pts.length; i++) {
     const p = pts[i]
     if (i > 0) dist += Math.hypot(p[0] - prev[0], p[2] - prev[2])
-    out.push({ d: dist, y: p[1], ground: terrainH(p[0], p[2]) })
+    out.push({ d: dist, y: p[1], ground: terrainH(p[0], p[2]), x: p[0], z: p[2] })
     prev = p
   }
   return out
@@ -156,6 +158,43 @@ function draw() {
   ctx.lineWidth = 2.2
   ctx.stroke()
 
+  // current UAV marker
+  if (props.current) {
+    const cur = props.current
+    let bestI = 0
+    let bestD = Infinity
+    s.forEach((p, i) => {
+      const dd = Math.hypot(p.x - cur.x, p.z - cur.z)
+      if (dd < bestD) {
+        bestD = dd
+        bestI = i
+      }
+    })
+    const cp = s[bestI]
+    const cx = X(cp.d)
+    const cy = Y(cur.y)
+    ctx.save()
+    ctx.setLineDash([4, 4])
+    ctx.strokeStyle = 'rgba(234, 255, 251, 0.55)'
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    ctx.moveTo(cx, padT)
+    ctx.lineTo(cx, padT + ph)
+    ctx.stroke()
+    ctx.restore()
+    ctx.beginPath()
+    ctx.arc(cx, cy, 6, 0, Math.PI * 2)
+    ctx.fillStyle = '#eafffb'
+    ctx.fill()
+    ctx.strokeStyle = '#04221f'
+    ctx.lineWidth = 1.5
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.arc(cx, cy, 2.6, 0, Math.PI * 2)
+    ctx.fillStyle = '#38e2d0'
+    ctx.fill()
+  }
+
   // axis labels
   ctx.fillStyle = '#5f7686'
   ctx.font = '11px Microsoft YaHei'
@@ -169,7 +208,7 @@ onMounted(() => {
   observer.observe(canvasRef.value.parentElement)
 })
 
-watch(() => [props.trajectory, props.terrain], draw, { deep: true })
+watch(() => [props.trajectory, props.terrain, props.current], draw, { deep: true })
 
 onBeforeUnmount(() => observer?.disconnect())
 </script>

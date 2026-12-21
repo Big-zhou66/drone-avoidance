@@ -1,5 +1,11 @@
 <template>
-  <div class="console">
+  <div
+    class="console"
+    :class="{ 'replay-on': replay.active }"
+    :data-replay-state="replayState"
+    :data-replay-view="replay.active ? replay.view : 'idle'"
+    :data-replay-auto="replay.active && replay.auto ? '1' : '0'"
+  >
     <!-- ---------------- left: settings ---------------- -->
     <aside class="panel left">
       <h3>场景</h3>
@@ -96,20 +102,20 @@
 
     <!-- ---------------- center: 3d ---------------- -->
     <div class="stage">
-      <div class="view-tabs">
+      <div class="view-tabs" v-if="!replay.active">
         <button :class="{ active: viewMode === 'global' }" @click="viewMode = 'global'">全局 3D</button>
         <button :class="{ active: viewMode === 'top' }" @click="viewMode = 'top'">俯视</button>
         <button :class="{ active: viewMode === 'profile' }" @click="viewMode = 'profile'">剖面</button>
       </div>
-      <div class="cam-tabs" v-show="viewMode === 'global'">
+      <div class="cam-tabs" v-if="!replay.active" v-show="viewMode === 'global'">
         <button @click="setCamera('iso')">等距</button>
         <button @click="setCamera('top')">俯视</button>
         <button @click="setCamera('side')">侧视</button>
       </div>
-      <div class="pick-state" v-if="pickMode">
+      <div class="pick-state" v-if="!replay.active && pickMode">
         选择{{ pickMode === 'start' ? '起点' : '终点' }}
       </div>
-      <div class="stage-badge" v-if="data">
+      <div class="stage-badge" v-if="!replay.active && data">
         <span :class="data.plan?.success ? 'ok' : 'bad'">● {{ data.plan?.success ? '规划完成' : '规划失败' }}</span>
         <span v-if="data.plan?.success">{{ data.plan.expanded }} 节点</span>
         <span v-if="data.plan?.success">{{ data.plan.elapsed_ms }} ms</span>
@@ -132,12 +138,84 @@
         :trajectory="data?.trajectory"
         :terrain="data?.terrain"
       />
+
+      <!-- replay demo: one stage, a 3D chase camera + synced top/profile views -->
+      <template v-if="replay.active">
+        <div class="replay-hud">
+          <span class="replay-tag">回放</span>
+          <b>{{ replayState === 'done' ? '到达终点' : replayBehavior }}</b>
+          <span>AGL {{ replayAgl.toFixed(1) }} m</span>
+        </div>
+        <div class="replay-overlay replay-top" v-if="replay.view === 'top'">
+          <TopDownView
+            :trees="data?.trees"
+            :buildings="data?.buildings"
+            :nfz="data?.nfz"
+            :path="data?.path"
+            :start="start"
+            :goal="goal"
+            :safety="form.safety"
+            :extent="data?.terrain?.extent || 100"
+            :min-clearance="data?.metrics?.min_clearance"
+            :current="playSample"
+            :birds-current="replayBirds"
+            :show-caption="false"
+          />
+        </div>
+        <div class="replay-overlay replay-profile" v-if="replay.view === 'profile'">
+          <ProfileView
+            :trajectory="data?.trajectory"
+            :terrain="data?.terrain"
+            :current="playSample"
+            :show-caption="false"
+          />
+        </div>
+        <div
+          class="replay-mini"
+          v-if="replay.view === 'chase'"
+          role="button"
+          tabindex="0"
+          aria-label="展开俯视图"
+          @click="setReplayView('top')"
+          @keydown.enter="setReplayView('top')"
+        >
+          <TopDownView
+            :trees="data?.trees"
+            :buildings="data?.buildings"
+            :nfz="data?.nfz"
+            :path="data?.path"
+            :start="start"
+            :goal="goal"
+            :safety="form.safety"
+            :extent="data?.terrain?.extent || 100"
+            :current="playSample"
+            :birds-current="replayBirds"
+            :show-caption="false"
+          />
+        </div>
+        <div class="replay-bar">
+          <button class="rbtn play" type="button" :aria-label="replay.playing ? '暂停回放' : '播放回放'" @click="toggleReplayPlay">{{ replay.playing ? '❚❚' : '▶' }}</button>
+          <input class="rscrub" type="range" min="0" :max="replay.duration" step="0.05" :value="playT" @input="onReplayScrub" aria-label="回放进度" />
+          <span class="rtime">{{ fmtTime(playT) }} / {{ fmtTime(replay.duration) }}</span>
+          <div class="rgroup" aria-label="回放速度">
+            <button v-for="s in replaySpeeds" :key="s" type="button" :class="{ active: replay.speed === s }" :aria-label="'回放速度 ' + s + ' 倍'" @click="setReplaySpeed(s)">{{ s }}×</button>
+          </div>
+          <div class="rgroup" aria-label="回放视角">
+            <button type="button" :class="{ active: replay.auto }" aria-label="自动导播" @click="setReplayAuto">自动</button>
+            <button v-for="v in replayViews" :key="v.id" type="button" :class="{ active: replay.view === v.id }" :aria-label="'切换到' + v.label + '视角'" @click="setReplayView(v.id)">{{ v.label }}</button>
+          </div>
+          <button class="rbtn exit" type="button" @click="stopReplay">退出回放</button>
+        </div>
+      </template>
     </div>
 
     <!-- ---------------- right: metrics ---------------- -->
     <aside class="panel right">
       <div class="verdict" v-if="data" :class="verdict?.cls">
-        <span>任务结论</span>
+        <div class="verdict-head">
+          <span>任务结论</span>
+          <button v-if="canReplay" class="mini replay-open" type="button" aria-label="回放本次任务" @click="startReplay()">回放</button>
+        </div>
         <b>{{ verdict?.text }}</b>
       </div>
       <div class="fail-banner" v-if="data && data.outcome && data.outcome !== 'COMPLETE'">
@@ -276,15 +354,55 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import TopDownView from '../components/TopDownView.vue'
 import ProfileView from '../components/ProfileView.vue'
+import {
+  buildPlayback,
+  sampleAt,
+  behaviorAt as playbackBehaviorAt,
+  phaseAt as playbackPhaseAt,
+  buildCues,
+  cueAt,
+  birdsAt,
+} from '../replay/playback.js'
 
 const stageRef = ref(null)
-const viewMode = ref(new URLSearchParams(location.search).get('view') || 'global')
+const QS = new URLSearchParams(location.search)
+const viewMode = ref(QS.get('view') || 'global')
+// URL switches for deterministic demos / screenshots:
+// ?replay=0 disables auto replay; ?t=22&play=0 freezes at 22 s;
+// ?rview=chase|top|profile pins a manual view; ?play=0 starts paused;
+// ?view=top (without replay/t) keeps the old static top-view link.
+const EXPLICIT_STATIC_VIEW = QS.has('view') && !QS.has('replay') && !QS.has('t')
+const AUTO_REPLAY = QS.get('replay') !== '0' && !EXPLICIT_STATIC_VIEW
+const INITIAL_REPLAY_T = QS.has('t') && Number.isFinite(Number(QS.get('t'))) ? Number(QS.get('t')) : null
+const INITIAL_REPLAY_PLAY = QS.get('play') !== '0'
+const INITIAL_REPLAY_VIEW = QS.get('rview') || null
+const REDUCED_MOTION = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
 const pickMode = ref(null)
 const loading = ref(false)
 const error = ref('')
 const data = ref(null)
 const start = ref(null)
 const goal = ref(null)
+
+const replay = reactive({
+  active: false,
+  playing: false,
+  speed: 1,
+  auto: true,
+  view: 'chase',
+  duration: 0,
+})
+const playT = ref(0)
+const playSample = ref(null)
+const replayBirds = ref([])
+const replayBehavior = ref('')
+const replayAgl = ref(0)
+const replaySpeeds = [0.5, 1, 2]
+const replayViews = [
+  { id: 'chase', label: '3D' },
+  { id: 'top', label: '俯视' },
+  { id: 'profile', label: '剖面' },
+]
 
 const history = ref([])
 const HISTORY_KEY = 'uav.console.history.v2'
@@ -367,6 +485,22 @@ let searchGroup = null
 let searchAnim = 0
 let animId = 0
 let observer = null
+let pathRevealTimer = 0
+
+// replay-only scene objects (built lazily, kept out of the normal path)
+let droneGroup = null
+let droneRotors = []
+let droneTrail = null
+let birdObjects = []
+let playbackModel = null
+let replayTime = 0
+let replayLastUi = 0
+let replaySnapCam = true
+let replayCues = []
+let savedCamera = null
+let savedViewMode = 'global'
+const camLook = new THREE.Vector3()
+const DRONE_Y_OFFSET = 1.15
 
 const segments = computed(() => data.value?.decision?.segments ?? [])
 
@@ -415,6 +549,22 @@ const lastDelta = computed(() => {
   add('电量', cur.battery_pct, prev.battery, '%', 1)
   return parts.length ? parts.join(' · ') : null
 })
+
+const canReplay = computed(() => {
+  const d = data.value
+  return !!(d && d.outcome === 'COMPLETE' && Array.isArray(d.timeline) && d.timeline.length > 1)
+})
+
+const replayState = computed(() => {
+  if (!replay.active) return 'idle'
+  if (replay.playing) return 'playing'
+  return playT.value >= replay.duration - 0.05 ? 'done' : 'paused'
+})
+
+function fmtTime(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0))
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+}
 
 const BEHAVIOR_CN = { CRUISE: '巡航', DETOUR: '绕行', CLIMB: '爬升', HOVER: '悬停', RETURN: '返航 / 中止' }
 const REASON_CN = {
@@ -555,6 +705,7 @@ function initScene() {
 
   // CC0 tree model (Poly Haven tree_small_02, simplified)
   loadTreeModel()
+  buildDrone()
 
   // reference grid (50 m cells) + axis triad
   const gridHelper = new THREE.GridHelper(400, 8, 0x2a3a48, 0x18242e)
@@ -573,9 +724,17 @@ function initScene() {
   })
   observer.observe(host)
 
+  let lastFrame = performance.now()
   const loop = () => {
     animId = requestAnimationFrame(loop)
-    controls.update()
+    const now = performance.now()
+    const dt = Math.min(0.1, Math.max(0, (now - lastFrame) / 1000))
+    lastFrame = now
+    if (replay.active) {
+      advanceReplay(dt)
+    } else {
+      controls.update()
+    }
     renderer.render(scene, camera)
   }
   loop()
@@ -835,32 +994,63 @@ function buildBuildings(buildings) {
 function buildBirds(birds) {
   if (birdGroup) disposeGroup(birdGroup)
   birdGroup = new THREE.Group()
+  birdObjects = []
   if (!birds || !birds.length) {
     scene.add(birdGroup)
     return
   }
   birds.forEach((b) => {
+    // Each bird is a movable group; local coordinates let replay animation
+    // reposition the sphere, label and direction arrow together.
+    const g = new THREE.Group()
     const geo = new THREE.SphereGeometry(2.2, 12, 12)
     const mat = new THREE.MeshBasicMaterial({ color: 0xff5d73, depthTest: false, depthWrite: false })
     const m = new THREE.Mesh(geo, mat)
-    m.position.set(b.x0, b.y0, b.z0)
     m.renderOrder = 15
-    birdGroup.add(m)
+    g.add(m)
 
-    const lb = makeLabel(`鸟 #${b.id}`, b.x0, b.y0 + 10, b.z0, '#ff9baa')
+    const lb = makeLabel(`鸟 #${b.id}`, 0, 10, 0, '#ff9baa')
     lb.scale.set(13, 3.2, 1)
-    birdGroup.add(lb)
+    g.add(lb)
 
-    // direction line
     const dir = new THREE.Vector3(b.vx, b.vy || 0, b.vz).normalize().multiplyScalar(24)
     const geoLine = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(b.x0, b.y0, b.z0),
-      new THREE.Vector3(b.x0 + dir.x, b.y0 + dir.y, b.z0 + dir.z),
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(dir.x, dir.y, dir.z),
     ])
     const lineMat = new THREE.LineBasicMaterial({ color: 0xff5d73, transparent: true, opacity: 0.5 })
-    birdGroup.add(new THREE.Line(geoLine, lineMat))
+    g.add(new THREE.Line(geoLine, lineMat))
+
+    g.position.set(b.x0, b.y0, b.z0)
+    birdGroup.add(g)
+    birdObjects.push({ group: g, bird: b, label: lb })
   })
   scene.add(birdGroup)
+}
+
+function resetBirds() {
+  for (const { group, bird, label } of birdObjects) {
+    group.visible = true
+    group.scale.setScalar(1)
+    if (label) label.visible = true
+    group.position.set(bird.x0, bird.y0, bird.z0)
+  }
+}
+
+function syncReplayBirds(t) {
+  const alive = new Map(birdsAt(data.value, t).map((b) => [b.id, b]))
+  for (const { group, bird, label } of birdObjects) {
+    const cur = alive.get(bird.id)
+    if (!cur) {
+      group.visible = false
+    } else {
+      group.visible = true
+      // close-up: keep the bird as a small directional marker, drop the big label
+      group.scale.setScalar(0.7)
+      if (label) label.visible = false
+      group.position.set(cur.x, cur.y, cur.z)
+    }
+  }
 }
 
 function buildPath(path) {
@@ -1126,6 +1316,304 @@ function onCanvasClick(event) {
   buildMarkers()
 }
 
+function buildDrone() {
+  if (droneGroup) {
+    scene.remove(droneGroup)
+    disposeGroup(droneGroup)
+  }
+  droneRotors = []
+  droneGroup = new THREE.Group()
+  droneGroup.visible = false
+  const dark = new THREE.MeshStandardMaterial({ color: 0x1b2a33, roughness: 0.38, metalness: 0.55 })
+  const accent = new THREE.MeshStandardMaterial({ color: 0x38e2d0, emissive: 0x0d4b47, emissiveIntensity: 0.7, roughness: 0.35, metalness: 0.2 })
+  const rotorMat = new THREE.MeshBasicMaterial({ color: 0x9fe9dd, transparent: true, opacity: 0.38, depthWrite: false })
+  const bladeMat = new THREE.MeshBasicMaterial({ color: 0xdcfffb, transparent: true, opacity: 0.88 })
+  const add = (mesh, cast = true) => {
+    mesh.castShadow = cast
+    droneGroup.add(mesh)
+    return mesh
+  }
+
+  add(new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.42, 1.55), dark))
+  const canopy = add(new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.22, 0.9), accent))
+  canopy.position.set(0, 0.3, -0.04)
+  const nose = add(new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.24, 0.32), accent))
+  nose.position.set(0, 0.06, 0.95)
+  for (const rot of [Math.PI / 4, -Math.PI / 4]) {
+    const arm = add(new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.1, 0.14), dark))
+    arm.rotation.y = rot
+    arm.position.y = 0.02
+  }
+  for (const [x, z] of [[1.0, 1.0], [-1.0, 1.0], [1.0, -1.0], [-1.0, -1.0]]) {
+    const hub = add(new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.18, 10), dark), false)
+    hub.position.set(x, 0.12, z)
+    const rotor = new THREE.Group()
+    rotor.position.set(x, 0.25, z)
+    rotor.add(new THREE.Mesh(new THREE.CylinderGeometry(0.78, 0.78, 0.03, 20), rotorMat))
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.035, 0.14), bladeMat)
+    rotor.add(blade)
+    const blade2 = blade.clone()
+    blade2.rotation.y = Math.PI / 2
+    rotor.add(blade2)
+    droneGroup.add(rotor)
+    droneRotors.push(rotor)
+  }
+  for (const z of [-0.55, 0.55]) {
+    const skid = add(new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.8, 0.16), dark), false)
+    skid.position.set(0, -0.55, z)
+  }
+  const cross = add(new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.1, 0.14), dark), false)
+  cross.position.set(0, -0.93, 0)
+  // stylised, slightly oversized so the drone reads at chase distance
+  droneGroup.scale.setScalar(1.15)
+  scene.add(droneGroup)
+}
+
+function disposeReplayTrail() {
+  if (!droneTrail) return
+  scene.remove(droneTrail)
+  droneTrail.geometry.dispose()
+  droneTrail.material.dispose()
+  droneTrail = null
+}
+
+function buildReplayTrail() {
+  disposeReplayTrail()
+  const tl = data.value?.timeline || []
+  if (tl.length < 2) return
+  const arr = new Float32Array(tl.length * 3)
+  for (let i = 0; i < tl.length; i++) {
+    arr[i * 3] = tl[i][0]
+    arr[i * 3 + 1] = tl[i][1]
+    arr[i * 3 + 2] = tl[i][2]
+  }
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.BufferAttribute(arr, 3))
+  geo.setDrawRange(0, 0)
+  const mat = new THREE.LineBasicMaterial({ color: 0x6ff0e2, transparent: true, opacity: 0.8 })
+  droneTrail = new THREE.Line(geo, mat)
+  droneTrail.renderOrder = 16
+  droneTrail.frustumCulled = false
+  scene.add(droneTrail)
+}
+
+function chasePose(sample) {
+  // Behind-and-above chase camera looking down the route (not a front camera
+  // looking back at the drone). Near a slope, lift further.
+  const agl = sample.y - terrainAt(sample.x, sample.z)
+  const hx = sample.heading.x
+  const hz = sample.heading.z
+  const behind = agl < 24 ? 34 : 30
+  const side = 14
+  const camX = sample.x - hx * behind + hz * side
+  const camZ = sample.z - hz * behind - hx * side
+  const camY = Math.max(
+    sample.y + (agl < 24 ? 40 : 26),
+    terrainAt(camX, camZ) + (agl < 24 ? 46 : 34),
+  )
+  return {
+    camX,
+    camY,
+    camZ,
+    lx: sample.x + hx * 14,
+    ly: sample.y + 2,
+    lz: sample.z + hz * 14,
+  }
+}
+
+function applyReplayFrame(dt, snap = false, forceUi = false) {
+  if (!replay.active || !playbackModel) return
+  const t = Math.min(Math.max(replayTime, 0), playbackModel.duration)
+  const sample = sampleAt(playbackModel, t)
+
+  if (droneGroup) {
+    droneGroup.position.set(sample.x, sample.y + DRONE_Y_OFFSET, sample.z)
+    const yaw = Math.atan2(sample.heading.x, sample.heading.z)
+    if (snap || replaySnapCam) {
+      droneGroup.rotation.y = yaw
+    } else {
+      let d = yaw - droneGroup.rotation.y
+      while (d > Math.PI) d -= Math.PI * 2
+      while (d < -Math.PI) d += Math.PI * 2
+      droneGroup.rotation.y += d * Math.min(1, dt * 6)
+    }
+  }
+  if (replay.playing && droneRotors.length) {
+    for (const r of droneRotors) r.rotation.y += dt * 44
+  }
+  if (droneTrail) {
+    // only a recent wake in the close-up 3D view; the full route lives in the
+    // mini-map / top view. Drawing from the ground take-off in a chase camera
+    // turns the vertical leg into a huge distracting diagonal.
+    const n = playbackModel.points.length
+    const endIdx = Math.min(n, sample.index + 2)
+    const back = sampleAt(playbackModel, Math.max(0, t - 3))
+    const startIdx = Math.min(back.index, Math.max(0, endIdx - 2))
+    droneTrail.geometry.setDrawRange(startIdx, Math.max(0, endIdx - startIdx))
+  }
+  syncReplayBirds(t)
+
+  if (replay.auto && replayCues.length) {
+    const cue = cueAt(replayCues, t)
+    if (cue && replay.view !== cue.view) replay.view = cue.view
+  }
+
+  const pose = chasePose(sample)
+  if (snap || replaySnapCam) {
+    camera.position.set(pose.camX, pose.camY, pose.camZ)
+    camLook.set(pose.lx, pose.ly, pose.lz)
+    replaySnapCam = false
+  } else if (dt > 0) {
+    const k = 1 - Math.exp(-dt * 2.4)
+    camera.position.x += (pose.camX - camera.position.x) * k
+    camera.position.y += (pose.camY - camera.position.y) * k
+    camera.position.z += (pose.camZ - camera.position.z) * k
+    const kl = 1 - Math.exp(-dt * 4.6)
+    camLook.x += (pose.lx - camLook.x) * kl
+    camLook.y += (pose.ly - camLook.y) * kl
+    camLook.z += (pose.lz - camLook.z) * kl
+  }
+  camera.lookAt(camLook)
+
+  const now = performance.now()
+  if (forceUi || now - replayLastUi > 32) {
+    replayLastUi = now
+    playT.value = t
+    playSample.value = { ...sample }
+    replayBirds.value = birdsAt(data.value, t).map((b) => ({ x: b.x, z: b.z }))
+    replayAgl.value = Math.max(0, sample.y - terrainAt(sample.x, sample.z))
+    const phase = playbackPhaseAt(playbackModel, t)
+    replayBehavior.value =
+      phase === 'TAKEOFF' ? '起飞'
+        : phase === 'LANDING' ? '降落'
+          : behaviorCn(playbackBehaviorAt(playbackModel, t))
+  }
+}
+
+function advanceReplay(dtRaw) {
+  if (!replay.active || !playbackModel) return
+  const dt = Math.min(dtRaw, 0.1)
+  let ended = false
+  if (replay.playing) {
+    replayTime += dt * replay.speed
+    if (replayTime >= playbackModel.duration) {
+      replayTime = playbackModel.duration
+      replay.playing = false
+      ended = true
+    }
+  }
+  applyReplayFrame(dt, ended, ended)
+}
+
+function startReplay({ t = 0, playing = true, view = null } = {}) {
+  if (!canReplay.value) return
+  if (replay.active) stopReplay()
+  playbackModel = buildPlayback(data.value)
+  if (!playbackModel.points.length || playbackModel.duration <= 0) return
+  replay.duration = playbackModel.duration
+  replayCues = buildCues(playbackModel)
+  const startT = Math.min(Math.max(Number(t) || 0, 0), replay.duration)
+  replayTime = startT
+  replay.speed = 1
+  replay.auto = !view && !REDUCED_MOTION
+  replay.view = view || (replay.auto ? (cueAt(replayCues, startT)?.view ?? 'chase') : 'chase')
+  replay.playing = playing && startT < replay.duration - 0.01
+  savedViewMode = viewMode.value
+  savedCamera = { pos: camera.position.clone(), target: controls.target.clone() }
+  if (pickMode.value) pickMode.value = null
+  if (pathRevealTimer) {
+    clearTimeout(pathRevealTimer)
+    pathRevealTimer = 0
+  }
+  viewMode.value = 'global'
+  controls.enabled = false
+  replay.active = true
+  buildReplayTrail()
+  if (pathGroup) pathGroup.visible = false
+  if (searchGroup) searchGroup.visible = false
+  if (directGroup) directGroup.visible = false
+  if (markerGroup) markerGroup.visible = false
+  if (droneGroup) droneGroup.visible = true
+  if (droneTrail) droneTrail.visible = true
+  replaySnapCam = true
+  replayLastUi = 0
+  applyReplayFrame(0, true, true)
+}
+
+function stopReplay() {
+  if (!replay.active) return
+  replay.active = false
+  replay.playing = false
+  if (droneGroup) droneGroup.visible = false
+  if (droneTrail) droneTrail.visible = false
+  if (pathGroup) pathGroup.visible = true
+  if (searchGroup) searchGroup.visible = true
+  if (directGroup) directGroup.visible = true
+  if (markerGroup) markerGroup.visible = true
+  resetBirds()
+  controls.enabled = true
+  if (savedCamera) {
+    camera.position.copy(savedCamera.pos)
+    controls.target.copy(savedCamera.target)
+    controls.update()
+  }
+  viewMode.value = savedViewMode || 'global'
+  playSample.value = null
+  replayBirds.value = []
+}
+
+function toggleReplayPlay() {
+  if (!replay.active) return
+  if (replay.playing) {
+    replay.playing = false
+    return
+  }
+  if (replayTime >= replay.duration - 0.02) {
+    replayTime = 0
+    replaySnapCam = true
+    if (replay.auto && replayCues.length) {
+      const cue = cueAt(replayCues, 0)
+      if (cue) replay.view = cue.view
+    }
+  }
+  replay.playing = true
+}
+
+function seekReplay(t) {
+  if (!replay.active || !playbackModel) return
+  replayTime = Math.min(Math.max(Number(t) || 0, 0), playbackModel.duration)
+  replay.playing = false
+  replaySnapCam = true
+  if (replay.auto && replayCues.length) {
+    const cue = cueAt(replayCues, replayTime)
+    if (cue) replay.view = cue.view
+  }
+  applyReplayFrame(0, true, true)
+}
+
+function onReplayScrub(ev) {
+  seekReplay(Number(ev.target.value))
+}
+
+function setReplaySpeed(s) {
+  replay.speed = s
+}
+
+function setReplayView(v) {
+  if (!replay.active) return
+  replay.auto = false
+  replay.view = v
+}
+
+function setReplayAuto() {
+  if (!replay.active) return
+  replay.auto = true
+  if (replayCues.length) {
+    const cue = cueAt(replayCues, replayTime)
+    if (cue) replay.view = cue.view
+  }
+}
+
 function setCamera(kind) {
   if (!camera || !controls) return
   if (kind === 'top') camera.position.set(0, 700, 0.01)
@@ -1149,11 +1637,13 @@ function renderResult(json) {
   buildDirect()
   if (rockProto) scatterRocks()
 
-  // reveal the final path after the search animation
+  // reveal the final path after the search animation (unless replay took over)
   if (pathGroup) {
     pathGroup.visible = false
-    setTimeout(() => {
-      if (pathGroup) pathGroup.visible = true
+    if (pathRevealTimer) clearTimeout(pathRevealTimer)
+    pathRevealTimer = setTimeout(() => {
+      pathRevealTimer = 0
+      if (pathGroup && !replay.active) pathGroup.visible = true
     }, 1500)
   }
 }
@@ -1233,6 +1723,7 @@ function restoreLast() {
 async function runPlan() {
   loading.value = true
   error.value = ''
+  if (replay.active) stopReplay()
   try {
     const payload = {
       seed: form.seed,
@@ -1271,6 +1762,16 @@ async function runPlan() {
     renderResult(json)
     pushHistory(json, params, json.start, json.goal)
     saveLast(json)
+
+    // Demo flow: after a complete mission, fly the replay automatically.
+    // ?replay=0 keeps the static console; ?t=..&play=0 freezes a frame.
+    if (canReplay.value && AUTO_REPLAY) {
+      if (INITIAL_REPLAY_T !== null) {
+        startReplay({ t: INITIAL_REPLAY_T, playing: INITIAL_REPLAY_PLAY, view: INITIAL_REPLAY_VIEW })
+      } else if (!REDUCED_MOTION) {
+        startReplay({ playing: INITIAL_REPLAY_PLAY, view: INITIAL_REPLAY_VIEW })
+      }
+    }
   } catch (e) {
     error.value = '规划失败：' + e.message
   } finally {
@@ -1319,7 +1820,7 @@ onMounted(() => {
   initScene()
   loadHistory()
   const qp = new URLSearchParams(location.search)
-  const hasOverride = ['preset', 'seed', 'trees', 'buildings', 'birds', 'safety', 'agl', 'planner', 'wind', 'windDir', 'battery', 'perception', 'nfzOn']
+  const hasOverride = ['preset', 'seed', 'trees', 'buildings', 'birds', 'safety', 'agl', 'planner', 'wind', 'windDir', 'battery', 'perception', 'nfzOn', 'replay', 't', 'play', 'rview']
     .some((k) => qp.has(k))
   if (hasOverride) {
     if (qp.get('preset')) loadPreset(qp.get('preset'))
@@ -1333,7 +1834,9 @@ onMounted(() => {
 onBeforeUnmount(() => {
   cancelAnimationFrame(animId)
   if (searchAnim) clearTimeout(searchAnim)
+  if (pathRevealTimer) clearTimeout(pathRevealTimer)
   if (observer) observer.disconnect()
+  disposeReplayTrail()
   renderer?.domElement.removeEventListener('click', onCanvasClick)
   renderer?.dispose()
 })
@@ -1348,6 +1851,13 @@ onBeforeUnmount(() => {
   height: calc(100vh - 104px);
   min-height: 560px;
 }
+.console.replay-on {
+  grid-template-columns: 1fr;
+  grid-template-rows: 1fr;
+}
+.console.replay-on .panel,
+.console.replay-on .foot { display: none; }
+.console.replay-on .stage { grid-column: 1; grid-row: 1; }
 .panel {
   background: #0d141c;
   border: 1px solid #1e2d3a;
@@ -1593,6 +2103,9 @@ select {
 .verdict.bad b { color: #ff8a7a; }
 .verdict.warn { border-color: #806326; }
 .verdict.warn b { color: #ffd166; }
+.verdict-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.verdict-head span { display: inline; margin: 0; font-size: 11px; color: #6f8797; letter-spacing: 1px; }
+.verdict-head .replay-open { padding: 2px 8px; }
 
 .dyn-sub { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
 .dyn-sub .dyn-row { background: #081017; font-size: 11px; padding: 6px 10px; }
@@ -1617,4 +2130,76 @@ select {
 .hist-main b.bad { color: #ff8a7a; }
 .hist-meta { flex: 1; font-size: 10px; color: #6f8797; }
 .legend { gap: 14px; }
+
+/* ---- replay demo -------------------------------------------------------- */
+.replay-hud {
+  position: absolute; top: 14px; left: 14px; z-index: 12;
+  display: flex; align-items: center; gap: 10px;
+  background: rgba(8, 16, 23, 0.82);
+  border: 1px solid rgba(56, 226, 208, 0.24);
+  border-radius: 10px; padding: 7px 12px;
+  font-size: 12px; color: #b9cad6;
+  backdrop-filter: blur(6px);
+}
+.replay-hud b { font-size: 13px; color: #eafffb; font-weight: 600; }
+.replay-tag { color: #38e2d0; letter-spacing: 2px; font-size: 11px; }
+.replay-overlay {
+  position: absolute; inset: 0; z-index: 6;
+  background: #081017;
+  animation: replayFade 0.28s ease;
+}
+.replay-overlay :deep(.topview),
+.replay-overlay :deep(.profile) { width: 100%; height: 100%; }
+.replay-overlay.replay-top { padding: 68px 22px 88px; }
+.replay-overlay.replay-profile { padding: 64px 28px 88px; }
+.replay-mini {
+  position: absolute; right: 16px; bottom: 94px; z-index: 8;
+  width: 270px; height: 232px; padding: 0;
+  border: 1px solid rgba(56, 226, 208, 0.35);
+  border-radius: 10px; overflow: hidden;
+  background: #081017; cursor: pointer;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.replay-mini:hover { border-color: #38e2d0; }
+.replay-mini :deep(.topview) { width: 100%; height: 100%; }
+.replay-bar {
+  position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
+  z-index: 14; width: min(1180px, calc(100% - 28px));
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid rgba(56, 226, 208, 0.22);
+  border-radius: 12px;
+  background: rgba(8, 16, 23, 0.88);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+.replay-bar button {
+  background: #0a1118; border: 1px solid #22323f; color: #a9bfcd;
+  border-radius: 7px; padding: 5px 9px; font-size: 11px;
+  cursor: pointer; white-space: nowrap;
+}
+.replay-bar button:hover { border-color: #38e2d0; color: #38e2d0; }
+.replay-bar button.active { background: #16323a; color: #38e2d0; border-color: #2b6f6a; }
+.replay-bar .rbtn.play {
+  width: 34px; height: 32px; padding: 0; font-size: 12px;
+  color: #eafffb; background: #12302f; border-color: #2b6f6a;
+}
+.replay-bar .rbtn.play:hover { background: #1a4441; color: #ffffff; }
+.replay-bar .rbtn.exit { border-color: #3a2a2a; color: #ffb3a8; }
+.replay-bar .rscrub {
+  flex: 1 1 180px; min-width: 120px; height: 20px;
+  accent-color: #38e2d0; cursor: pointer;
+}
+.replay-bar .rtime {
+  font-size: 11px; color: #9fb6c3; white-space: nowrap;
+  min-width: 88px; text-align: center; font-variant-numeric: tabular-nums;
+}
+.replay-bar .rgroup {
+  display: flex; gap: 4px; align-items: center;
+  padding-left: 8px; border-left: 1px solid #1e2d3a;
+}
+@keyframes replayFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 </style>

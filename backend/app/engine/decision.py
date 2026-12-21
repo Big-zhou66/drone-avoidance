@@ -60,8 +60,13 @@ def assess_path(
     radius: float,
     cfg: DecisionConfig | None = None,
     dt: float = 0.8,
+    times: list[float] | None = None,
 ) -> list[RiskPoint]:
-    """Per-point clearance and a crude TTC estimate against static obstacles."""
+    """Per-point clearance and a crude TTC estimate against static obstacles.
+
+    ``times`` (optional) aligns each risk point with the real flight time of
+    the trajectory point; otherwise a uniform ``dt`` grid is assumed.
+    """
     c = cfg or DecisionConfig()
     ox = np.array([o.x for o in obstacles], dtype=np.float64)
     oz = np.array([o.z for o in obstacles], dtype=np.float64)
@@ -69,8 +74,14 @@ def assess_path(
 
     points: list[RiskPoint] = []
     prev_clear: float | None = None
+    prev_t: float | None = None
 
     for i, (x, y, z) in enumerate(trajectory):
+        t_cur = (
+            float(times[i])
+            if times is not None and i < len(times)
+            else i * dt
+        )
         if len(ox):
             d = np.sqrt((ox - x) ** 2 + (oz - z) ** 2) - radii
             clearance = float(d.min())
@@ -79,11 +90,13 @@ def assess_path(
 
         # closing speed from the clearance trend
         if prev_clear is not None:
-            closing = max(0.0, (prev_clear - clearance) / max(dt, 1e-3))
+            span = (t_cur - prev_t) if prev_t is not None else dt
+            closing = max(0.0, (prev_clear - clearance) / max(span, 1e-3))
             ttc = clearance / closing if closing > 1e-3 else float("inf")
         else:
             ttc = float("inf")
         prev_clear = clearance
+        prev_t = t_cur
 
         if clearance < c.safety or ttc < c.ttc_danger:
             risk = 2
@@ -92,7 +105,7 @@ def assess_path(
         else:
             risk = 0
 
-        points.append(RiskPoint(i * dt, x, y, z, clearance, ttc, risk))
+        points.append(RiskPoint(t_cur, x, y, z, clearance, ttc, risk))
 
     return points
 

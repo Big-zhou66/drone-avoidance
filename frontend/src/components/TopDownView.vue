@@ -1,7 +1,7 @@
 <template>
   <div class="topview">
     <canvas ref="canvasRef"></canvas>
-    <div class="cap" v-if="minClearance != null">
+    <div class="cap" v-if="showCaption && minClearance != null">
       三维最小间距 {{ minClearance.toFixed(1) }} m
     </div>
   </div>
@@ -20,6 +20,9 @@ const props = defineProps({
   safety: { type: Number, default: 5 },
   extent: { type: Number, default: 100 },
   minClearance: { type: Number, default: null },
+  current: { type: Object, default: null },
+  birdsCurrent: { type: Array, default: () => [] },
+  showCaption: { type: Boolean, default: true },
 })
 
 const canvasRef = ref(null)
@@ -117,6 +120,19 @@ function draw() {
     ctx.stroke()
   }
 
+  // live birds
+  const bR = Math.max(2.6, size * 0.004)
+  for (const b of props.birdsCurrent || []) {
+    const [px, pz] = toPx(b.x, b.z)
+    ctx.beginPath()
+    ctx.arc(px, pz, bR, 0, Math.PI * 2)
+    ctx.fillStyle = '#ff5d73'
+    ctx.fill()
+    ctx.strokeStyle = 'rgba(8, 16, 23, 0.9)'
+    ctx.lineWidth = 1
+    ctx.stroke()
+  }
+
   // start / goal
   const mark = (p, color) => {
     if (!p) return
@@ -131,6 +147,41 @@ function draw() {
   }
   mark(props.start, '#3ddc97')
   mark(props.goal, '#ff5d73')
+
+  // live UAV marker (arrow = heading)
+  if (props.current) {
+    const [px, pz] = toPx(props.current.x, props.current.z)
+    const r = Math.max(7, size * 0.011)
+    const h = props.current.heading || { x: 0, z: 1 }
+    const n = Math.hypot(h.x, h.z) || 1
+    const ux = h.x / n
+    const uz = h.z / n
+    ctx.save()
+    ctx.beginPath()
+    ctx.arc(px, pz, r * 1.9, 0, Math.PI * 2)
+    ctx.fillStyle = 'rgba(56, 226, 208, 0.18)'
+    ctx.fill()
+    ctx.beginPath()
+    ctx.arc(px, pz, r * 1.25, 0, Math.PI * 2)
+    ctx.strokeStyle = 'rgba(56, 226, 208, 0.8)'
+    ctx.lineWidth = 1.5
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.moveTo(px + ux * r * 2.7, pz + uz * r * 2.7)
+    ctx.lineTo(px - ux * r * 1.1 - uz * r * 0.85, pz - uz * r * 1.1 + ux * r * 0.85)
+    ctx.lineTo(px - ux * r * 1.1 + uz * r * 0.85, pz - uz * r * 1.1 - ux * r * 0.85)
+    ctx.closePath()
+    ctx.fillStyle = '#eafffb'
+    ctx.fill()
+    ctx.strokeStyle = '#04221f'
+    ctx.lineWidth = 1.5
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.arc(px, pz, r * 0.42, 0, Math.PI * 2)
+    ctx.fillStyle = '#38e2d0'
+    ctx.fill()
+    ctx.restore()
+  }
 }
 
 onMounted(() => {
@@ -140,7 +191,7 @@ onMounted(() => {
 })
 
 watch(
-  () => [props.trees, props.buildings, props.nfz, props.path, props.start, props.goal, props.safety],
+  () => [props.trees, props.buildings, props.nfz, props.path, props.start, props.goal, props.safety, props.current, props.birdsCurrent],
   draw,
   { deep: true }
 )

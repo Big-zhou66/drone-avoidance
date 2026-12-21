@@ -544,7 +544,12 @@ def run_mission(
 
     # ---------------------------------------------------- decision & metrics
     decision = decide(
-        assess_path(traj, obstacles, obstacle_radius),
+        assess_path(
+            traj,
+            obstacles,
+            obstacle_radius,
+            times=[float(p[3]) for p in timed],
+        ),
         DecisionConfig(safety=safety_eff),
     )
     metrics = compute_metrics(

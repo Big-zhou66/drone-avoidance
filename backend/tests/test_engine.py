@@ -49,6 +49,17 @@ class TestMission(unittest.TestCase):
         self.assertGreaterEqual(res["metrics"]["min_clearance"], 5.0)
         self.assertEqual(res["metrics"]["collision_count"], 0)
 
+    def test_decision_segments_follow_flight_time(self):
+        """Decision beats must use the real timeline clock, not a fixed 0.8 s grid."""
+        res = run_mission(seed=20261210, n_trees=260, n_birds=4)
+        segs = res["decision"]["segments"]
+        flight = res["metrics"]["flight_time"]
+        self.assertGreaterEqual(len(segs), 2)
+        self.assertEqual(segs[0][0], 0.0)
+        self.assertAlmostEqual(segs[-1][1], flight, delta=0.3)
+        for a, b in zip(segs, segs[1:]):
+            self.assertAlmostEqual(a[1], b[0], delta=1e-6)
+
     def test_strict_success_definition(self):
         """Arriving while below the safety distance must NOT count as success."""
         obs = [Obstacle("TREE", 5.0, 0.0, 0.0, 3.5, 20.0)]
