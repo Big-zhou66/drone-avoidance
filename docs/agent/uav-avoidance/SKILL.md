@@ -46,7 +46,10 @@ description: 低空无人机智能避障路径规划决策系统（山区环境�
 | 起降 | 起点/终点加垂直起降段（3 m 步长）；`use_takeoff` 可关 |
 | 3D A* | 26 邻域、xy 4 m、y 6 m、50 层（4–298 m）；AGL 8–60 m；余量 水平半径+安全+4.5、垂直 +2.5 |
 | 起终点 | 只能从**4 m 粗网格**点上选（否则 A* 对齐后会偏 2 m，净空不达标） |
-| 动态避障 | `resolve_birds` 在冲突前 10 步插入 6 s 悬停（悬停不改变几何，只拉长时间轴） |
+| 动态避障 | `resolve_birds` 在冲突前 10 步插入 6 s 悬停（悬停不改变几何，只拉长时间轴）；`bird_uncertainty` 默认 0.5 m 加到鸟半径 |
+| 禁飞区 | 2 个固定 NFZ 圆柱：(0,40,r30)、(60,-70,r26)，高 1000 m；`use_nfz` 可关 |
+| 感知 | `perception_range` 默认 0（全知）；>0 用 `plan_with_perception`：每前进 0.6·range 更新感知圈并重规划；NFZ 视为已知 |
+| 失效保护 | 低电/风不可行/规划失败 → `outcome="RETURN"`、`action="RTH"`，decision 含 RETURN 段；动态未解 → HOVER |
 
 ## 指标口径（写论文必须一致）
 
@@ -108,8 +111,10 @@ description: 低空无人机智能避障路径规划决策系统（山区环境�
 - 起降：`add_takeoff_landing` 垂直段（3 m 步长）
 - 安全：阈值 = safety + 机体半径；指标新增 `hull_clearance`
 - 新指标：`energy`（Wh）、`battery_pct`、`max_speed`、`max_accel`、`max_lat_accel`、`max_climb`、`max_descent`、`max_jerk`、`wind_max`、`wind_infeasible`、`dynamic_ok`、`battery_ok`、`feasible`
-- 基准（260 树 / 8 建筑 / 30 种子 / 无鸟）：**3D 严格 100%、可行 100%**；2.5D+APF 严格 73.3% / 可行 33.3%；纯 APF 0%
-- 待办：NFZ/地理围栏、无解→返航（失效保护）、感知受限（传感器半径）、通信/GNSS、飞鸟不确定性
+- 基准（260 树 / 8 建筑 / 2 NFZ / 30 种子 / 无鸟）：**3D 严格 100%、可行 100%**（净空 8.48 m、512.6 m、95.6 s、10.5 Wh）；2.5D+APF 严格 73.3% / 可行 30.0%；纯 APF 0%
+- 感知基准（80 m 传感器，5 种子）：任务成功 5/5，8–11 次重规划，规划累计 1.5 s 左右
+- 新增：NFZ 禁飞区、失效保护 `outcome/action`（RETURN/RTH/HOVER）、感知受限滚动重规划、飞鸟预测不确定性 0.5 m
+- 待办：通信/GNSS 遮挡（可选）、更强的飞鸟运动预测（当前匀速 + 裕度）
 
 ## 当前阶段（2026-12）
 

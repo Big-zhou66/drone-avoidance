@@ -131,6 +131,24 @@ class TestReality(unittest.TestCase):
         self.assertTrue(r["plan"]["success"])
         self.assertFalse(r["metrics"]["battery_ok"])
         self.assertFalse(r["metrics"]["feasible"])
+        self.assertEqual(r["outcome"], "RETURN")
+        self.assertEqual(r["action"], "RTH")
+
+    def test_nfz_and_no_solution_return(self):
+        r = run_mission(seed=20261210, n_birds=0)
+        self.assertEqual(len(r["nfz"]), 2)
+
+        # start point inside a no-fly zone -> planner reports no solution -> RETURN
+        rn = run_mission(seed=20261210, n_birds=0, start=(0.0, 40.0), goal=(125.0, 105.0))
+        self.assertFalse(rn["plan"]["success"])
+        self.assertEqual(rn["outcome"], "RETURN")
+        self.assertIn([0, 0, "RETURN"], rn["decision"]["segments"])
+
+    def test_perception_limited_replanning(self):
+        r = run_mission(seed=20261210, n_birds=0, perception_range=80.0)
+        self.assertTrue(r["plan"]["success"])
+        self.assertGreaterEqual(r["local"]["replans"], 1)
+        self.assertTrue(r["metrics"]["success"])
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Dynamic obstacles (birds): straight-line motion and clearance assessment."""
 
 from __future__ import annotations
@@ -79,6 +79,7 @@ def assess_dynamic(
     timed: list[tuple[float, float, float, float]],
     birds: list[Bird],
     safety: float = 5.0,
+    uncertainty: float = 0.0,
 ) -> dict:
     """Minimum distance between the UAV and every bird, plus risk events."""
     if not birds or not timed:
@@ -93,7 +94,7 @@ def assess_dynamic(
             p = b.position(t)
             if p is None:
                 continue
-            d = math.sqrt((x - p[0]) ** 2 + (y - p[1]) ** 2 + (z - p[2]) ** 2) - b.radius
+            d = math.sqrt((x - p[0]) ** 2 + (y - p[1]) ** 2 + (z - p[2]) ** 2) - (b.radius + uncertainty)
             if d < best_d:
                 best_d, best_t = d, t
         overall = min(overall, best_d)
@@ -135,6 +136,7 @@ def resolve_birds(
     wait: float = 6.0,
     max_iter: int = 14,
     lead_steps: int = 10,
+    uncertainty: float = 0.0,
 ) -> tuple[list[tuple[float, float, float, float]], list[dict], dict]:
     """Resolve bird conflicts by hovering before the intercept.
 
@@ -145,7 +147,7 @@ def resolve_birds(
     log: list[dict] = []
 
     for _ in range(max_iter):
-        ev = assess_dynamic(timeline, birds, safety=safety)
+        ev = assess_dynamic(timeline, birds, safety=safety, uncertainty=uncertainty)
         if not ev["events"]:
             break
         worst = min(ev["events"], key=lambda e: e["distance"])
@@ -163,6 +165,6 @@ def resolve_birds(
             }
         )
 
-    final = assess_dynamic(timeline, birds, safety=safety)
+    final = assess_dynamic(timeline, birds, safety=safety, uncertainty=uncertainty)
     final["unresolved"] = bool(final["events"])
     return timeline, log, final

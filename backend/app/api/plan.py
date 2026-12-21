@@ -30,6 +30,9 @@ class PlanRequest(BaseModel):
     use_wind: bool = True
     use_dynamics: bool = True
     use_takeoff: bool = True
+    use_nfz: bool = True
+    bird_uncertainty: float = Field(default=0.5, ge=0.0, le=5.0)
+    perception_range: float = Field(default=0.0, ge=0.0, le=200.0)
     battery_soc: float = Field(default=1.0, ge=0.1, le=1.0)
 
 
@@ -54,6 +57,9 @@ def plan(req: PlanRequest):
             use_wind=req.use_wind,
             use_dynamics=req.use_dynamics,
             use_takeoff=req.use_takeoff,
+            use_nfz=req.use_nfz,
+            bird_uncertainty=req.bird_uncertainty,
+            perception_range=req.perception_range,
             battery_soc=req.battery_soc,
             start=tuple(req.start) if req.start else None,
             goal=tuple(req.goal) if req.goal else None,
@@ -76,6 +82,7 @@ def plan(req: PlanRequest):
             for o in trees
         ],
         "buildings": res.get("buildings", []),
+        "nfz": res.get("nfz", []),
         "birds": res.get("birds", []),
         "dynamic": res.get("dynamic", {}),
         "start": res["start"],
@@ -86,6 +93,9 @@ def plan(req: PlanRequest):
         "trajectory": res.get("trajectory", []),
         "timeline": res.get("timeline", []),
         "decision": res.get("decision", {}),
+        "outcome": res.get("outcome", ""),
+        "action": res.get("action", ""),
+        "outcome_reason": res.get("outcome_reason", ""),
         "metrics": res.get("metrics", {}),
         "vehicle": res.get("vehicle", {}),
         "wind": res.get("wind", {}),

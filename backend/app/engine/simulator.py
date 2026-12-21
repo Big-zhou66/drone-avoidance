@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """End-to-end mission orchestration.
 
 Two planners are available:
@@ -19,6 +19,7 @@ Reality layer (v3):
 from __future__ import annotations
 
 from dataclasses import replace
+import math
 
 import numpy as np
 
@@ -27,7 +28,7 @@ from .dynamic import assess_dynamic, generate_birds, resolve_birds
 from .global_plan import CostWeights, astar
 from .local_plan import LocalConfig, apf_track
 from .metrics import compute_metrics
-from .obstacles import crown_field, generate_buildings, generate_trees
+from .obstacles import Obstacle, crown_field, generate_buildings, generate_trees
 from .plan3d import Plan3DConfig, astar3d
 from .terrain import Terrain, TerrainConfig
 from .trajectory import chaikin, dynamic_timing, time_parameterize
@@ -125,6 +126,106 @@ def add_takeoff_landing(
     return pre + pts + post
 
 
+def mark_no_solution(result: dict, reason: str, obstacles, safety: float) -> dict:
+    """Fill a RETURN (RTH) outcome when no safe plan exists."""
+    result["outcome"] = "RETURN"
+    result["action"] = "RTH"
+    result["outcome_reason"] = reason
+    result.setdefault("plan", {
+        "success": False, "points": 0, "expanded": 0, "open_peak": 0,
+        "cost": 0.0, "elapsed_ms": 0.0, "reason": reason,
+    })
+    result["metrics"] = compute_metrics([], obstacles or [], safety=safety).to_dict()
+    result["decision"] = {
+        "points": 0,
+        "segments": [[0, 0, "RETURN"]],
+        "unresolved": False,
+        "action": "RTH",
+        "reason": reason,
+    }
+    result["trajectory"] = []
+    result["timeline"] = []
+    result["birds"] = []
+    return result
+
+
+def plan_with_perception(
+    terrain: Terrain,
+    obstacles: list[Obstacle],
+    start: tuple[float, float],
+    goal: tuple[float, float],
+    *,
+    safety: float,
+    sensor_range: float,
+    max_replans: int = 24,
+):
+    """Receding-horizon 3-D planning with a limited sensor.
+
+    The UAV only knows obstacles within ``sensor_range`` of its current
+    position (no-fly zones are published in advance).  When an unknown
+    obstacle enters the sensor range along the current plan, it is added to
+    the map and the path is re-planned from that point.
+
+    Returns ``(path, stats)``; ``path`` is None when no safe plan exists.
+    """
+    cfg = Plan3DConfig(safety=safety)
+    known: set[int] = set()
+    for j, o in enumerate(obstacles):
+        if o.kind == "NFZ":
+            known.add(j)
+        elif math.hypot(o.x - start[0], o.z - start[1]) <= sensor_range:
+            known.add(j)
+
+    full: list[tuple[float, float, float]] = []
+    cur = start
+    replans = 0
+    expanded = 0
+    elapsed = 0.0
+    step_len = max(10.0, float(sensor_range) * 0.6)
+
+    for _ in range(max_replans + 1):
+        subset = [obstacles[j] for j in sorted(known)]
+        plan = astar3d(terrain, subset, cur, goal, cfg=cfg)
+        expanded += plan.expanded
+        elapsed += plan.elapsed_ms
+        if not plan.success:
+            return None, {
+                "replans": replans, "reason": plan.reason,
+                "expanded": expanded, "elapsed_ms": elapsed,
+            }
+
+        path = plan.path
+        # advance ~0.6 * sensor range along the current plan, then re-plan
+        acc = 0.0
+        idx = len(path) - 1
+        for i in range(1, len(path)):
+            acc += math.dist(path[i], path[i - 1])
+            if acc >= step_len:
+                idx = i
+                break
+        seg = path[: idx + 1]
+        full.extend(seg if not full else seg[1:])
+        p = path[idx]
+
+        # reveal everything inside the sensor disc at the new position
+        for j, o in enumerate(obstacles):
+            if j not in known and math.hypot(o.x - p[0], o.z - p[2]) <= sensor_range:
+                known.add(j)
+
+        if idx >= len(path) - 1:
+            return full, {
+                "replans": replans, "reason": "ok",
+                "expanded": expanded, "elapsed_ms": elapsed,
+            }
+        cur = (p[0], p[2])
+        replans += 1
+
+    return None, {
+        "replans": replans, "reason": "max replans",
+        "expanded": expanded, "elapsed_ms": elapsed,
+    }
+
+
 def run_mission(
     *,
     seed: int = 20261210,
@@ -147,12 +248,22 @@ def run_mission(
     use_wind: bool = True,
     use_dynamics: bool = True,
     use_takeoff: bool = True,
+    use_nfz: bool = True,
+    bird_uncertainty: float = 0.5,
+    perception_range: float = 0.0,
     battery_soc: float = 1.0,
 ) -> dict:
     terrain = Terrain(TerrainConfig(seed=seed))
     trees = generate_trees(terrain, count=n_trees, seed=seed if tree_seed is None else tree_seed)
     buildings = generate_buildings(terrain, trees, count=n_buildings, seed=seed)
-    obstacles = trees + buildings
+
+    # no-fly zones (geofence): tall cylinders the planner must stay outside of
+    nfz_zones = [(0.0, 40.0, 30.0), (60.0, -70.0, 26.0)] if use_nfz else []
+    nfz = [
+        Obstacle(kind="NFZ", x=x, z=z, ground=0.0, radius=r, height=1000.0)
+        for (x, z, r) in nfz_zones
+    ]
+    obstacles = trees + buildings + nfz
     surf = crown_field(terrain, obstacles)
 
     vcfg = vehicle or VehicleConfig()
@@ -176,6 +287,7 @@ def run_mission(
             [round(o.x, 1), round(o.z, 1), round(o.ground, 1), round(o.radius, 1), round(o.height, 1)]
             for o in buildings
         ],
+        "nfz": [[float(x), float(z), float(r)] for x, z, r in nfz_zones],
         "start": [round(v, 2) for v in start],
         "goal": [round(v, 2) for v in goal],
         "vehicle": vcfg.to_dict(),
@@ -190,21 +302,44 @@ def run_mission(
             "wind": bool(use_wind and wind_speed > 0),
             "takeoff_landing": bool(use_takeoff),
             "battery_soc": float(battery_soc),
+            "perception_range": float(perception_range),
         },
     }
 
     # ------------------------------------------------------------------ plan
     if planner == "3d":
-        plan3d = astar3d(terrain, obstacles, start, goal, cfg=Plan3DConfig(safety=safety_eff))
-        result["plan"] = plan3d.summary()
-        if not plan3d.success:
-            return result
-        traj = [tuple(p) for p in plan3d.path]
+        if perception_range > 0:
+            ppath, pstats = plan_with_perception(
+                terrain, obstacles, start, goal, safety=safety_eff, sensor_range=perception_range
+            )
+            if ppath is None:
+                return mark_no_solution(result, "perception-limited: " + str(pstats["reason"]), obstacles, safety_eff)
+            traj = [tuple(p) for p in ppath]
+            plan_path = ppath
+            result["plan"] = {
+                "success": True,
+                "points": len(ppath),
+                "expanded": pstats["expanded"],
+                "open_peak": None,
+                "cost": None,
+                "elapsed_ms": round(float(pstats["elapsed_ms"]), 1),
+                "reason": "ok",
+                "replans": pstats["replans"],
+            }
+            result["local"] = {"status": "arrived", "replans": pstats["replans"], "min_clearance": None}
+        else:
+            plan3d = astar3d(terrain, obstacles, start, goal, cfg=Plan3DConfig(safety=safety_eff))
+            result["plan"] = plan3d.summary()
+            if not plan3d.success:
+                return mark_no_solution(result, "no solution: " + str(plan3d.reason), obstacles, safety_eff)
+            traj = [tuple(p) for p in plan3d.path]
+            plan_path = plan3d.path
+            result["local"] = {"status": "arrived", "replans": 0, "min_clearance": None}
+
         if smooth and len(traj) > 2:
             traj = chaikin(traj, iterations=1)
-        result["local"] = {"status": "arrived", "replans": 0, "min_clearance": None}
-        result["plan_path"] = [[round(x, 2), round(y, 2), round(z, 2)] for x, y, z in plan3d.path]
-        result["plan_xy"] = [[round(x, 2), round(z, 2)] for x, y, z in plan3d.path]
+        result["plan_path"] = [[round(x, 2), round(y, 2), round(z, 2)] for x, y, z in plan_path]
+        result["plan_xy"] = [[round(x, 2), round(z, 2)] for x, y, z in plan_path]
         result["search"] = {}
     else:
         plan = astar(
@@ -220,7 +355,7 @@ def run_mission(
         )
         result["plan"] = plan.summary()
         if not plan.success:
-            return result
+            return mark_no_solution(result, "no solution: " + str(plan.reason), obstacles, safety_eff)
 
         local = apf_track(
             terrain,
@@ -281,10 +416,10 @@ def run_mission(
     birds = generate_birds(timed, count=n_birds, seed=seed)
     hover_log: list[dict] = []
     if birds:
-        timed, hover_log, dynamic = resolve_birds(timed, birds, safety=safety_eff)
+        timed, hover_log, dynamic = resolve_birds(timed, birds, safety=safety_eff, uncertainty=bird_uncertainty)
         traj = [(p[0], p[1], p[2]) for p in timed]
     else:
-        dynamic = assess_dynamic(timed, birds, safety=safety_eff)
+        dynamic = assess_dynamic(timed, birds, safety=safety_eff, uncertainty=bird_uncertainty)
 
     hover_time = float(sum(h.get("duration", 0.0) for h in hover_log))
 
@@ -336,7 +471,26 @@ def run_mission(
     metrics.dynamic_ok = bool(dyn_ok)
     metrics.feasible = bool(metrics.success and metrics.dynamic_ok and metrics.battery_ok and not metrics.wind_infeasible)
 
-    result["decision"] = decision.summary()
+    # ---- fail-safe outcome ------------------------------------------------
+    if not metrics.battery_ok:
+        outcome, action, why = "RETURN", "RTH", "battery reserve below limit"
+    elif metrics.wind_infeasible:
+        outcome, action, why = "RETURN", "RTH", "wind exceeds vehicle capability"
+    elif bool(dynamic.get("unresolved", False)):
+        outcome, action, why = "HOVER", "HOLD", "dynamic conflict unresolved"
+    elif metrics.success:
+        outcome, action, why = "COMPLETE", "GO", "mission complete"
+    else:
+        outcome, action, why = "ABORT", "ABORT", "safety constraint violated"
+
+    result["outcome"] = outcome
+    result["action"] = action
+    result["outcome_reason"] = why
+
+    dec = decision.summary()
+    dec["action"] = action
+    dec["reason"] = why
+    result["decision"] = dec
     result["metrics"] = metrics.to_dict()
     result["trajectory"] = [
         [round(x, 2), round(y, 2), round(z, 2)] for x, y, z in traj

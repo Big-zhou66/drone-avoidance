@@ -30,6 +30,10 @@
         <span>初始电量 <b>{{ form.battery }}%</b></span>
         <input v-model.number="form.battery" type="range" min="30" max="100" step="5" />
       </label>
+      <label>
+        <span>感知半径 <b>{{ form.perception === 0 ? "全知" : form.perception + " m" }}</b></span>
+        <input v-model.number="form.perception" type="range" min="0" max="150" step="10" />
+      </label>
 
       <label>
         <span>飞行高度 <b>{{ form.agl }} m</b></span>
@@ -161,6 +165,9 @@
 
       <h3>现实约束</h3>
       <div class="dynamic" v-if="data?.metrics && data.metrics.max_speed !== undefined">
+        <div class="dyn-row"><span>感知半径</span><b>{{ data.realism?.perception_range ?? 0 }} m</b></div>
+        <div class="dyn-row"><span>任务结果</span><b :class="data.outcome === 'COMPLETE' ? 'ok' : 'bad'">{{ data.outcome || '—' }}</b></div>
+        <div class="dyn-row"><span>执行动作</span><b>{{ data.action || '—' }}</b></div>
         <div class="dyn-row"><span>最大空速</span><b>{{ data.metrics.max_speed }} m/s</b></div>
         <div class="dyn-row"><span>最大侧向加速度</span><b>{{ data.metrics.max_lat_accel }} m/s²</b></div>
         <div class="dyn-row"><span>最大爬升 / 下降</span><b>{{ data.metrics.max_climb }} / {{ data.metrics.max_descent }} m/s</b></div>
@@ -209,7 +216,7 @@ const data = ref(null)
 const start = ref(null)
 const goal = ref(null)
 
-const form = reactive({ seed: 20261210, trees: 260, safety: 5, agl: 12, planner: '3d', wind: 3, battery: 100 })
+const form = reactive({ seed: 20261210, trees: 260, safety: 5, agl: 12, planner: '3d', wind: 3, battery: 100, perception: 0 })
 
 let scene, camera, renderer, controls, raycaster
 let terrainMesh = null
@@ -219,6 +226,7 @@ let birdGroup = null
 let directGroup = null
 let rockProto = null
 let rockGroup = null
+let nfzGroup = null
 let treeProto = null
 let pathGroup = null
 let markerGroup = null
@@ -744,6 +752,32 @@ function scatterRocks() {
   scene.add(rockGroup)
 }
 
+function buildNFZ(zones) {
+  if (nfzGroup) {
+    disposeGroup(nfzGroup)
+    nfzGroup = null
+  }
+  if (!zones || !zones.length || !scene) return
+  nfzGroup = new THREE.Group()
+  for (const [x, z, r] of zones) {
+    const y = terrainAt(x, z)
+    const cyl = new THREE.Mesh(
+      new THREE.CylinderGeometry(r, r, 160, 40, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0xff5a5a, transparent: true, opacity: 0.1, side: THREE.DoubleSide, depthWrite: false })
+    )
+    cyl.position.set(x, y + 80, z)
+    nfzGroup.add(cyl)
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(Math.max(1, r - 1.2), r, 56),
+      new THREE.MeshBasicMaterial({ color: 0xff6b6b, side: THREE.DoubleSide, transparent: true, opacity: 0.9 })
+    )
+    ring.rotation.x = -Math.PI / 2
+    ring.position.set(x, y + 1.2, z)
+    nfzGroup.add(ring)
+  }
+  scene.add(nfzGroup)
+}
+
 function buildDirect() {
   if (directGroup) disposeGroup(directGroup)
   directGroup = new THREE.Group()
@@ -865,6 +899,7 @@ async function runPlan() {
         agl: form.agl,
         wind_speed: form.wind,
         battery_soc: form.battery / 100,
+        perception_range: form.perception,
         start: start.value,
         goal: goal.value,
       }),
@@ -877,6 +912,7 @@ async function runPlan() {
     buildTerrain(json.terrain.heights)
     buildTrees(json.trees)
     buildBuildings(json.buildings)
+    buildNFZ(json.nfz)
     buildBirds(json.birds)
     buildPath(json.path)
     buildTrajectory(json.timeline, json.decision?.segments)
