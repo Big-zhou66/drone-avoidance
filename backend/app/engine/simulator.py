@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """End-to-end mission orchestration.
 
 Two planners are available:
@@ -126,11 +126,35 @@ def add_takeoff_landing(
     return pre + pts + post
 
 
-def mark_no_solution(result: dict, reason: str, obstacles, safety: float) -> dict:
+def plan_reason_cn(reason: str) -> str:
+    """Human readable Chinese description of a planner failure reason."""
+    return {
+        "start blocked": "起点被障碍物/禁飞区完全封堵",
+        "goal blocked": "终点被障碍物/禁飞区完全封堵",
+        "unreachable": "搜索空间内无法到达终点",
+        "max expansions": "搜索节点超过上限（2.5D A*）",
+        "max replans": "滚动重规划次数超过上限",
+        "start outside": "起点超出地图",
+        "goal outside": "终点超出地图",
+    }.get(str(reason), str(reason))
+
+
+def mark_no_solution(
+    result: dict,
+    reason: str,
+    obstacles,
+    safety: float,
+    *,
+    failure_code: str = "NO_SOLUTION",
+    failure_reason: str | None = None,
+) -> dict:
     """Fill a RETURN (RTH) outcome when no safe plan exists."""
+    detail = failure_reason or reason
     result["outcome"] = "RETURN"
     result["action"] = "RTH"
-    result["outcome_reason"] = reason
+    result["outcome_reason"] = detail
+    result["failure_code"] = failure_code
+    result["failure_reason"] = detail
     result.setdefault("plan", {
         "success": False, "points": 0, "expanded": 0, "open_peak": 0,
         "cost": 0.0, "elapsed_ms": 0.0, "reason": reason,
@@ -141,7 +165,7 @@ def mark_no_solution(result: dict, reason: str, obstacles, safety: float) -> dic
         "segments": [[0, 0, "RETURN"]],
         "unresolved": False,
         "action": "RTH",
-        "reason": reason,
+        "reason": detail,
     }
     result["trajectory"] = []
     result["timeline"] = []
@@ -313,7 +337,34 @@ def run_mission(
                 terrain, obstacles, start, goal, safety=safety_eff, sensor_range=perception_range
             )
             if ppath is None:
-                return mark_no_solution(result, "perception-limited: " + str(pstats["reason"]), obstacles, safety_eff)
+                if pstats["reason"] == "max replans":
+                    _step = max(10.0, perception_range * 0.6)
+                    detail = (
+                        f"感知受限规划失败：重规划 {pstats['replans']} 次仍未到达终点"
+                        f"（感知半径 {perception_range:.0f} m，每次滚动约 {_step:.0f} m）；"
+                        "建议调大感知半径或设为 0（全知）"
+                    )
+                else:
+                    _need = max(
+                        (o.radius for o in obstacles if o.kind != "NFZ"), default=0.0
+                    ) + safety_eff + 4.5
+                    _extra = ""
+                    if perception_range < _need:
+                        _extra = (
+                            f"；感知半径 {perception_range:.0f} m 小于所需探测距离 {_need:.0f} m"
+                            "（最大障碍半径 + 安全阈值 + 规划余量），未知障碍发现过晚"
+                        )
+                    _why = plan_reason_cn(pstats["reason"])
+                    if pstats["reason"] == "start blocked":
+                        _why = "重规划出发点已被未知障碍封堵（发现过晚）"
+                    detail = (
+                        "感知受限规划失败：" + _why + _extra
+                        + "；建议调大感知半径或设为 0（全知）"
+                    )
+                return mark_no_solution(
+                    result, detail, obstacles, safety_eff,
+                    failure_code="PERCEPTION", failure_reason=detail,
+                )
             traj = [tuple(p) for p in ppath]
             plan_path = ppath
             result["plan"] = {
@@ -331,7 +382,14 @@ def run_mission(
             plan3d = astar3d(terrain, obstacles, start, goal, cfg=Plan3DConfig(safety=safety_eff))
             result["plan"] = plan3d.summary()
             if not plan3d.success:
-                return mark_no_solution(result, "no solution: " + str(plan3d.reason), obstacles, safety_eff)
+                return mark_no_solution(
+                    result,
+                    "no solution: " + str(plan3d.reason),
+                    obstacles,
+                    safety_eff,
+                    failure_code="NO_SOLUTION",
+                    failure_reason="无路径（3D A*）：" + plan_reason_cn(plan3d.reason),
+                )
             traj = [tuple(p) for p in plan3d.path]
             plan_path = plan3d.path
             result["local"] = {"status": "arrived", "replans": 0, "min_clearance": None}
@@ -355,7 +413,14 @@ def run_mission(
         )
         result["plan"] = plan.summary()
         if not plan.success:
-            return mark_no_solution(result, "no solution: " + str(plan.reason), obstacles, safety_eff)
+            return mark_no_solution(
+                result,
+                "no solution: " + str(plan.reason),
+                obstacles,
+                safety_eff,
+                failure_code="NO_SOLUTION",
+                failure_reason="无路径（2.5D A*）：" + plan_reason_cn(plan.reason),
+            )
 
         local = apf_track(
             terrain,
@@ -471,21 +536,65 @@ def run_mission(
     metrics.dynamic_ok = bool(dyn_ok)
     metrics.feasible = bool(metrics.success and metrics.dynamic_ok and metrics.battery_ok and not metrics.wind_infeasible)
 
-    # ---- fail-safe outcome ------------------------------------------------
-    if not metrics.battery_ok:
-        outcome, action, why = "RETURN", "RTH", "battery reserve below limit"
-    elif metrics.wind_infeasible:
-        outcome, action, why = "RETURN", "RTH", "wind exceeds vehicle capability"
+    # ---- fail-safe outcome + specific failure reason ----------------------
+    failure_code = ""
+    if metrics.wind_infeasible:
+        outcome, action = "RETURN", "RTH"
+        failure_code = "WIND"
+        nseg = int(profile.get("wind_infeasible_segments", 0))
+        why = (
+            f"风场超出机体能力：{nseg} 个航段在逆风/上升气流下地速不足"
+            f"（最大风速 {metrics.wind_max:.1f} m/s，最大空速 {metrics.max_speed:.1f} m/s）"
+        )
+    elif not metrics.battery_ok:
+        outcome, action = "RETURN", "RTH"
+        failure_code = "BATTERY"
+        why = (
+            f"电量不足：到达后预计剩余 {metrics.battery_pct:.1f}%（{remaining_wh:.1f} Wh），"
+            f"低于返航余量 {vcfg.reserve_wh:.1f} Wh（可用电量 {vcfg.usable_wh:.1f} Wh 的 "
+            f"{vcfg.battery_reserve_frac * 100:.0f}%）"
+        )
     elif bool(dynamic.get("unresolved", False)):
-        outcome, action, why = "HOVER", "HOLD", "dynamic conflict unresolved"
-    elif metrics.success:
-        outcome, action, why = "COMPLETE", "GO", "mission complete"
+        outcome, action = "HOVER", "HOLD"
+        failure_code = "DYNAMIC"
+        nconf = len(dynamic.get("events", []))
+        why = (
+            f"飞鸟冲突未消解：仍有 {nconf} 个冲突事件（最小距离 "
+            f"{dynamic.get('min_distance')} m，阈值 {safety_eff:.1f} m）"
+        )
+    elif not metrics.success:
+        outcome, action = "ABORT", "ABORT"
+        failure_code = "CLEARANCE"
+        why = (
+            f"安全净空不足：全程最小间距 {metrics.min_clearance:.2f} m，"
+            f"低于阈值 {safety_eff:.2f} m（安全距离 {safety:.1f} + 机体半径 {vcfg.radius:.1f}）"
+        )
+    elif not metrics.dynamic_ok:
+        outcome, action = "ABORT", "ABORT"
+        failure_code = "DYNAMICS"
+        parts = []
+        if metrics.max_speed > vcfg.max_speed * tol + 1e-6:
+            parts.append(f"最大空速 {metrics.max_speed:.1f} > {vcfg.max_speed:.1f} m/s")
+        if metrics.max_accel > max(vcfg.max_accel, vcfg.max_decel) * 1.15 + 1e-6:
+            parts.append(
+                f"加速度 {metrics.max_accel:.1f} > {max(vcfg.max_accel, vcfg.max_decel):.1f} m/s²"
+            )
+        if metrics.max_lat_accel > vcfg.max_lat_accel * tol + 1e-6:
+            parts.append(f"侧向加速度 {metrics.max_lat_accel:.1f} > {vcfg.max_lat_accel:.1f} m/s²")
+        if metrics.max_climb > vcfg.max_climb_rate * 1.3 + 1e-6:
+            parts.append(f"爬升率 {metrics.max_climb:.1f} > {vcfg.max_climb_rate:.1f} m/s")
+        if metrics.max_descent > vcfg.max_descent_rate * 1.3 + 1e-6:
+            parts.append(f"下降率 {metrics.max_descent:.1f} > {vcfg.max_descent_rate:.1f} m/s")
+        why = "动力学超限：" + ("，".join(parts) if parts else "约束未满足")
     else:
-        outcome, action, why = "ABORT", "ABORT", "safety constraint violated"
+        outcome, action = "COMPLETE", "GO"
+        why = "任务完成"
 
     result["outcome"] = outcome
     result["action"] = action
     result["outcome_reason"] = why
+    result["failure_code"] = failure_code
+    result["failure_reason"] = "" if outcome == "COMPLETE" else why
 
     dec = decision.summary()
     dec["action"] = action

@@ -50,6 +50,8 @@ description: 低空无人机智能避障路径规划决策系统（山区环境�
 | 禁飞区 | 2 个固定 NFZ 圆柱：(0,40,r30)、(60,-70,r26)，高 1000 m；`use_nfz` 可关 |
 | 感知 | `perception_range` 默认 0（全知）；>0 用 `plan_with_perception`：每前进 0.6·range 更新感知圈并重规划；NFZ 视为已知 |
 | 失效保护 | 低电/风不可行/规划失败 → `outcome="RETURN"`、`action="RTH"`，decision 含 RETURN 段；动态未解 → HOVER |
+| 失败原因 | `failure_code` ∈ BATTERY/WIND/DYNAMIC/CLEARANCE/DYNAMICS/NO_SOLUTION/PERCEPTION；`failure_reason` 为中文带数字说明；控制台红框显示 |
+| 感知失败原因 | 重规划起点被封堵或 max replans 时，会写明感知半径、每次滚动距离、所需探测距离（最大障碍半径+安全阈值+规划余量） |
 
 ## 指标口径（写论文必须一致）
 

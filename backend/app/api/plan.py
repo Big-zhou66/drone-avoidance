@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """Planning API: runs the engine for the web console (M2 partial)."""
 
 from __future__ import annotations
@@ -96,6 +96,8 @@ def plan(req: PlanRequest):
         "outcome": res.get("outcome", ""),
         "action": res.get("action", ""),
         "outcome_reason": res.get("outcome_reason", ""),
+        "failure_code": res.get("failure_code", ""),
+        "failure_reason": res.get("failure_reason", ""),
         "metrics": res.get("metrics", {}),
         "vehicle": res.get("vehicle", {}),
         "wind": res.get("wind", {}),

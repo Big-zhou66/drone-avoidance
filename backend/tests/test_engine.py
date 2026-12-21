@@ -133,6 +133,8 @@ class TestReality(unittest.TestCase):
         self.assertFalse(r["metrics"]["feasible"])
         self.assertEqual(r["outcome"], "RETURN")
         self.assertEqual(r["action"], "RTH")
+        self.assertEqual(r["failure_code"], "BATTERY")
+        self.assertIn("电量不足", r["failure_reason"])
 
     def test_nfz_and_no_solution_return(self):
         r = run_mission(seed=20261210, n_birds=0)
@@ -143,6 +145,14 @@ class TestReality(unittest.TestCase):
         self.assertFalse(rn["plan"]["success"])
         self.assertEqual(rn["outcome"], "RETURN")
         self.assertIn([0, 0, "RETURN"], rn["decision"]["segments"])
+        self.assertEqual(rn["failure_code"], "NO_SOLUTION")
+        self.assertIn("无路径", rn["failure_reason"])
+
+    def test_perception_failure_reason(self):
+        r = run_mission(seed=20261210, n_birds=0, perception_range=10.0)
+        self.assertEqual(r["outcome"], "RETURN")
+        self.assertEqual(r["failure_code"], "PERCEPTION")
+        self.assertIn("感知半径", r["failure_reason"])
 
     def test_perception_limited_replanning(self):
         r = run_mission(seed=20261210, n_birds=0, perception_range=80.0)

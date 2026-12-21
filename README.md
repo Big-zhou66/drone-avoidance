@@ -92,6 +92,7 @@ cd backend
 - **禁飞区**：2 个（(0,40) r=30、(60,-70) r=26）高 1000 m，规划与指标均避让
 - **感知受限**：`perception_range` > 0 时启动滚动重规划；0 = 全知地图
 - **失效保护**：低电量/风不可行/无解 → `RETURN / RTH`；动态冲突未解 → `HOVER`
+- **失败原因**：API 返回 `failure_code`（BATTERY / WIND / DYNAMIC / CLEARANCE / DYNAMICS / NO_SOLUTION / PERCEPTION）与带具体数值的中文 `failure_reason`；控制台指标区顶部以红色横幅显示
 - **指标**：`feasible = success ∧ dynamic_ok ∧ battery_ok ∧ ¬wind_infeasible`；另报能耗、电量、最大空速、最大侧向加速度、风场、机体净空
 
 ## 启动方式

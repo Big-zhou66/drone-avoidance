@@ -134,6 +134,7 @@ def dynamic_timing(
     times = np.zeros(n)
     wind_max = 0.0
     wind_infeasible = False
+    wind_infeasible_segments = 0
     energy_wh = 0.0
     accel = np.zeros(max(n - 1, 1))
     ground_vertical = np.zeros(max(n - 1, 1))
@@ -165,6 +166,7 @@ def dynamic_timing(
         else:
             if gs <= 0.2:
                 wind_infeasible = True
+                wind_infeasible_segments += 1
                 gs = 0.2
             dt = dsi / gs
         times[i + 1] = times[i] + dt
@@ -200,6 +202,7 @@ def dynamic_timing(
         "min_turn_radius": (1.0 / kappa_max) if kappa_max > 1e-9 else None,
         "wind_max": wind_max,
         "wind_infeasible": bool(wind_infeasible),
+        "wind_infeasible_segments": int(wind_infeasible_segments),
         "energy_wh": energy_wh,
         "speeds": [round(float(x), 2) for x in v],
     }

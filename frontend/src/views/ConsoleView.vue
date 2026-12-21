@@ -1,4 +1,4 @@
-﻿<template>
+<template>
   <div class="console">
     <!-- ---------------- left: settings ---------------- -->
     <aside class="panel left">
@@ -81,7 +81,7 @@
         正在拾取{{ pickMode === 'start' ? '起点' : '终点' }}…
       </div>
       <div class="stage-badge" v-if="data">
-        <span class="ok">● 规划完成</span>
+        <span :class="data.plan?.success ? 'ok' : 'bad'">● {{ data.plan?.success ? '规划完成' : '规划失败' }}</span>
         <span>{{ data.plan.expanded }} 节点</span>
         <span>{{ data.plan.elapsed_ms }} ms</span>
       </div>
@@ -106,6 +106,10 @@
     <!-- ---------------- right: metrics ---------------- -->
     <aside class="panel right">
       <h3>任务指标</h3>
+      <div class="fail-banner" v-if="data && data.outcome && data.outcome !== 'COMPLETE'">
+        <b>{{ failureTitle }}</b>
+        <span>{{ data.failure_reason || data.outcome_reason }}</span>
+      </div>
       <div class="metrics" v-if="data">
         <div class="metric" :class="data.metrics.success ? 'pass' : 'fail'">
           <span>避障结果</span>
@@ -159,7 +163,7 @@
         <div class="dyn-row"><span>悬停避让</span><b>{{ data.dynamic.hover_log?.length || 0 }} 次</b></div>
         <div class="dyn-row">
           <span>状态</span>
-          <b :class="data.dynamic.resolved ? 'ok' : 'bad'">{{ data.dynamic.resolved ? '已避让' : '仍有冲突' }}</b>
+          <b :class="data.plan?.success === false ? 'bad' : (data.dynamic.resolved ? 'ok' : 'bad')">{{ data.plan?.success === false ? '未执行' : (data.dynamic.resolved ? '已避让' : '仍有冲突') }}</b>
         </div>
       </div>
 
@@ -240,6 +244,19 @@ const segments = computed(() => data.value?.decision?.segments ?? [])
 const directDist = computed(() => {
   if (!start.value || !goal.value) return null
   return Math.hypot(goal.value[0] - start.value[0], goal.value[1] - start.value[1])
+})
+
+const failureTitle = computed(() => {
+  const map = {
+    BATTERY: '电量不足',
+    WIND: '风场超出机体能力',
+    DYNAMIC: '飞鸟冲突未消解（悬停等待）',
+    CLEARANCE: '安全净空不足',
+    DYNAMICS: '动力学超限',
+    NO_SOLUTION: '无可用航路（返航）',
+    PERCEPTION: '感知受限规划失败（返航）',
+  }
+  return map[data.value?.failure_code] || (data.value?.metrics?.success ? '任务不可行' : '任务失败')
 })
 
 function coords(p) {
@@ -1082,6 +1099,18 @@ select {
   background: rgba(8, 16, 23, 0.78); padding: 6px 10px; border-radius: 8px;
 }
 .stage-badge .ok { color: #38e2d0; }
+.stage-badge .bad { color: #ff8a7a; }
+
+.fail-banner {
+  background: rgba(255, 90, 90, 0.1);
+  border: 1px solid #7a3333;
+  border-left: 3px solid #ff6b6b;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+.fail-banner b { display: block; font-size: 13px; color: #ff9b8d; margin-bottom: 4px; }
+.fail-banner span { font-size: 11px; line-height: 1.55; color: #d7a8a3; }
 
 .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 18px; }
 .metric {
