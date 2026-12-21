@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """Static obstacles (trees / buildings) and the distance field used by planners."""
 
 from __future__ import annotations
@@ -158,3 +158,22 @@ def distance_field(terrain: Terrain, obstacles: list[Obstacle]) -> np.ndarray:
 def surface_distance(dist_field: np.ndarray, radius: float) -> np.ndarray:
     """Distance to the crown surface (negative inside the crown)."""
     return dist_field - radius
+
+
+def crown_field(terrain: Terrain, obstacles: list[Obstacle]) -> np.ndarray:
+    """2-D horizontal clearance to the nearest obstacle *surface*.
+
+    Unlike :func:`surface_distance` this uses each obstacle's own radius
+    (tree crowns 5-7 m, buildings 8-14 m) instead of one global radius.
+    """
+    if not obstacles:
+        return np.full((terrain.size, terrain.size), 1e9)
+
+    ox = np.array([o.x for o in obstacles], dtype=np.float64)
+    oz = np.array([o.z for o in obstacles], dtype=np.float64)
+    rr = np.array([o.radius for o in obstacles], dtype=np.float64)
+
+    cx = terrain.gx.ravel()[:, None]
+    cz = terrain.gz.ravel()[:, None]
+    d = np.sqrt((cx - ox[None, :]) ** 2 + (cz - oz[None, :]) ** 2) - rr[None, :]
+    return d.min(axis=1).reshape(terrain.size, terrain.size)

@@ -65,13 +65,14 @@ def assess_path(
     c = cfg or DecisionConfig()
     ox = np.array([o.x for o in obstacles], dtype=np.float64)
     oz = np.array([o.z for o in obstacles], dtype=np.float64)
+    radii = np.maximum(np.array([o.radius for o in obstacles], dtype=np.float64), radius)
 
     points: list[RiskPoint] = []
     prev_clear: float | None = None
 
     for i, (x, y, z) in enumerate(trajectory):
         if len(ox):
-            d = np.sqrt((ox - x) ** 2 + (oz - z) ** 2) - radius
+            d = np.sqrt((ox - x) ** 2 + (oz - z) ** 2) - radii
             clearance = float(d.min())
         else:
             clearance = 1e9

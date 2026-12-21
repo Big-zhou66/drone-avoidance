@@ -10,7 +10,9 @@ from app.engine.obstacles import Obstacle, generate_trees
 from app.engine.plan3d import astar3d
 from app.engine.simulator import run_mission
 from app.engine.terrain import Terrain, TerrainConfig
-from app.engine.trajectory import chaikin, time_parameterize
+from app.engine.trajectory import chaikin, dynamic_timing, time_parameterize
+from app.engine.vehicle import VehicleConfig
+from app.engine.wind import WindConfig, wind_at
 
 
 class TestTerrain(unittest.TestCase):
@@ -87,6 +89,48 @@ class TestPlan3D(unittest.TestCase):
         r = astar3d(terrain, trees, start, goal)
         self.assertTrue(r.success)
         self.assertGreater(r.expanded, 0)
+
+
+class TestReality(unittest.TestCase):
+    def test_dynamic_timing_respects_limits(self):
+        pts = [(0.0, 0.0, 0.0), (6.0, 0.0, 0.0), (12.0, 2.0, 0.0), (18.0, 2.0, 0.0), (24.0, 2.0, 6.0)]
+        v = VehicleConfig(cruise_speed=10.0)
+        timed, info = dynamic_timing(pts, v)
+        self.assertEqual(len(timed), len(pts))
+        self.assertTrue(all(b[3] >= a[3] for a, b in zip(timed, timed[1:])))
+        self.assertLessEqual(info["max_speed"], v.max_speed + 1e-6)
+        self.assertLessEqual(info["max_lat_accel"], v.max_lat_accel + 1e-6)
+        self.assertLessEqual(info["max_climb"], v.max_climb_rate + 1e-6)
+        self.assertGreater(info["energy_wh"], 0.0)
+
+    def test_wind_nonzero_with_terrain(self):
+        t = Terrain(TerrainConfig(seed=5))
+        cfg = WindConfig(speed=5.0, updraft_gain=0.5)
+        x, z = 60.0, -40.0
+        y = t.height_at(x, z) + 10.0
+        w = wind_at(t, cfg, x, z, y)
+        self.assertGreater(abs(w[0]) + abs(w[1]) + abs(w[2]), 0.1)
+
+    def test_mission_reports_reality(self):
+        r = run_mission(seed=20261210, n_birds=0)
+        self.assertTrue(r["plan"]["success"])
+        m = r["metrics"]
+        for k in ("energy", "battery_pct", "max_speed", "max_lat_accel", "wind_max", "min_clearance", "hull_clearance"):
+            self.assertIn(k, m)
+        self.assertTrue(m["feasible"])
+        self.assertGreater(m["flight_time"], 0)
+        self.assertAlmostEqual(m["hull_clearance"], m["min_clearance"] - r["vehicle"]["radius"], places=2)
+        t = Terrain(TerrainConfig(seed=20261210))
+        first = r["trajectory"][0]
+        last = r["trajectory"][-1]
+        self.assertLess(first[1] - t.height_at(first[0], first[2]), 1.5)
+        self.assertLess(last[1] - t.height_at(last[0], last[2]), 1.5)
+
+    def test_low_battery_marks_infeasible(self):
+        r = run_mission(seed=20261210, n_birds=0, battery_soc=0.2)
+        self.assertTrue(r["plan"]["success"])
+        self.assertFalse(r["metrics"]["battery_ok"])
+        self.assertFalse(r["metrics"]["feasible"])
 
 
 if __name__ == "__main__":

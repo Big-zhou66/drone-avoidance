@@ -1,4 +1,4 @@
-<template>
+﻿<template>
   <div class="console">
     <!-- ---------------- left: settings ---------------- -->
     <aside class="panel left">
@@ -22,6 +22,15 @@
         <span>安全距离 <b>{{ form.safety }} m</b></span>
         <input v-model.number="form.safety" type="range" min="3" max="12" step="0.5" />
       </label>
+      <label>
+        <span>风速 <b>{{ form.wind }} m/s</b></span>
+        <input v-model.number="form.wind" type="range" min="0" max="10" step="0.5" />
+      </label>
+      <label>
+        <span>初始电量 <b>{{ form.battery }}%</b></span>
+        <input v-model.number="form.battery" type="range" min="30" max="100" step="5" />
+      </label>
+
       <label>
         <span>飞行高度 <b>{{ form.agl }} m</b></span>
         <input v-model.number="form.agl" type="range" min="6" max="30" step="1" />
@@ -102,7 +111,12 @@
         <div class="metric">
           <span>最小间距</span>
           <b>{{ data.metrics.min_clearance }} m</b>
-          <em>要求 ≥{{ form.safety }} m</em>
+          <em>要求 ≥{{ data.safety?.effective ?? form.safety }} m（含机体）</em>
+        </div>
+        <div class="metric">
+          <span>机体净空</span>
+          <b>{{ data.metrics.hull_clearance }} m</b>
+          <em>= 最小间距 − 机体半径</em>
         </div>
         <div class="metric">
           <span>碰撞次数</span>
@@ -144,6 +158,19 @@
           <b :class="data.dynamic.resolved ? 'ok' : 'bad'">{{ data.dynamic.resolved ? '已避让' : '仍有冲突' }}</b>
         </div>
       </div>
+
+      <h3>现实约束</h3>
+      <div class="dynamic" v-if="data?.metrics && data.metrics.max_speed !== undefined">
+        <div class="dyn-row"><span>最大空速</span><b>{{ data.metrics.max_speed }} m/s</b></div>
+        <div class="dyn-row"><span>最大侧向加速度</span><b>{{ data.metrics.max_lat_accel }} m/s²</b></div>
+        <div class="dyn-row"><span>最大爬升 / 下降</span><b>{{ data.metrics.max_climb }} / {{ data.metrics.max_descent }} m/s</b></div>
+        <div class="dyn-row"><span>动态可行</span><b :class="data.metrics.dynamic_ok ? 'ok' : 'bad'">{{ data.metrics.dynamic_ok ? '是' : '否' }}</b></div>
+        <div class="dyn-row"><span>能耗 / 电量</span><b>{{ data.metrics.energy }} Wh / {{ data.metrics.battery_pct }}%</b></div>
+        <div class="dyn-row"><span>电池余量</span><b :class="data.metrics.battery_ok ? 'ok' : 'bad'">{{ data.metrics.battery_ok ? '充足' : '不足' }}</b></div>
+        <div class="dyn-row"><span>风场 / 最大风速</span><b>{{ data.wind?.speed ?? 0 }} / {{ data.metrics.wind_max }} m/s</b></div>
+        <div class="dyn-row"><span>风约束</span><b :class="!data.metrics.wind_infeasible ? 'ok' : 'bad'">{{ data.metrics.wind_infeasible ? '不可行' : '可行' }}</b></div>
+        <div class="dyn-row"><span>综合可行</span><b :class="data.metrics.feasible ? 'ok' : 'bad'">{{ data.metrics.feasible ? '可行' : '不可行' }}</b></div>
+      </div>
     </aside>
 
     <!-- ---------------- footer ---------------- -->
@@ -182,7 +209,7 @@ const data = ref(null)
 const start = ref(null)
 const goal = ref(null)
 
-const form = reactive({ seed: 20261210, trees: 260, safety: 5, agl: 12, planner: '3d' })
+const form = reactive({ seed: 20261210, trees: 260, safety: 5, agl: 12, planner: '3d', wind: 3, battery: 100 })
 
 let scene, camera, renderer, controls, raycaster
 let terrainMesh = null
@@ -836,6 +863,8 @@ async function runPlan() {
         planner: form.planner,
         safety: form.safety,
         agl: form.agl,
+        wind_speed: form.wind,
+        battery_soc: form.battery / 100,
         start: start.value,
         goal: goal.value,
       }),

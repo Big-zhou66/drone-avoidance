@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import HomeView from '../views/HomeView.vue'
 import ConsoleView from '../views/ConsoleView.vue'
+import LabView from '../views/LabView.vue'
 
 const routes = [
   {
@@ -12,6 +13,11 @@ const routes = [
     path: '/console',
     name: 'console',
     component: ConsoleView,
+  },
+  {
+    path: '/lab',
+    name: 'lab',
+    component: LabView,
   },
 ]
 

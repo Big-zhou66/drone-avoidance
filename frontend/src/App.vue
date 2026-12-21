@@ -11,6 +11,7 @@
       <nav>
         <router-link to="/">首页</router-link>
         <router-link to="/console">仿真控制台</router-link>
+        <router-link to="/lab">算法实验室</router-link>
       </nav>
     </header>
     <main>

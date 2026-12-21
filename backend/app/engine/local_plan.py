@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """Local avoidance: improved artificial potential field (APF) path tracking."""
 
 from __future__ import annotations
@@ -70,6 +70,7 @@ def apf_track(
 
     ox = np.array([o.x for o in obstacles], dtype=np.float64)
     oz = np.array([o.z for o in obstacles], dtype=np.float64)
+    radii = np.array([o.radius for o in obstacles], dtype=np.float64)
     path_arr = np.array(path_xy, dtype=np.float64)
 
     traj: list[tuple[float, float, float]] = []
@@ -82,7 +83,7 @@ def apf_track(
     def clearance_at(x: float, z: float) -> float:
         if len(ox) == 0:
             return 1e9
-        d = np.sqrt((ox - x) ** 2 + (oz - z) ** 2).min() - obstacle_radius
+        d = (np.sqrt((ox - x) ** 2 + (oz - z) ** 2) - radii).min()
         return float(d)
 
     for step in range(c.max_steps):
@@ -109,14 +110,15 @@ def apf_track(
         if len(ox):
             tdx = px - ox
             tdz = pz - oz
-            d = np.sqrt(tdx ** 2 + tdz ** 2) - obstacle_radius
+            dist = np.sqrt(tdx ** 2 + tdz ** 2)
+            d = dist - radii
             d = np.maximum(d, 0.05)
             min_clear = min(min_clear, float(d.min()))
             mask = d < c.influence
             if mask.any():
                 dd = d[mask]
-                ux = tdx[mask] / (dd + obstacle_radius)
-                uz = tdz[mask] / (dd + obstacle_radius)
+                ux = tdx[mask] / np.maximum(dist[mask], 1e-9)
+                uz = tdz[mask] / np.maximum(dist[mask], 1e-9)
                 mag = c.k_rep * (1.0 / dd - 1.0 / c.influence) / (dd ** 2)
                 fx += float((mag * ux).sum())
                 fz += float((mag * uz).sum())

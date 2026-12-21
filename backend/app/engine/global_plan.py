@@ -70,6 +70,7 @@ def astar(
     flight_agl: float = 12.0,
     safety: float = 5.0,
     obstacle_radius: float = 3.5,
+    surface_field: np.ndarray | None = None,
     weights: CostWeights | None = None,
     max_expansions: int = 400000,
 ) -> PlanResult:
@@ -81,7 +82,7 @@ def astar(
     w = weights or CostWeights()
     n = terrain.size
     res = terrain.resolution
-    surf = surface_distance(dist_field, obstacle_radius)
+    surf = surface_field if surface_field is not None else surface_distance(dist_field, obstacle_radius)
     blocked = surf < safety
 
     def to_cell(x: float, z: float) -> tuple[int, int]:

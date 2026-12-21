@@ -89,10 +89,10 @@ def astar3d(
     # ---- 2-D distance + inflated tree-top field --------------------------
     dist2d_full = distance_field(terrain, obstacles)
     # one metre of extra margin keeps the discrete path strictly above the
-    # required safety distance after grid rounding
-    infl_rad = c.obstacle_radius + c.safety + 1.0
+    # required safety distance after grid rounding; use each obstacle's radius
     top = np.zeros_like(terrain.heights)
     for o in obstacles:
+        infl_rad = o.radius + c.safety + 4.5
         m = ((terrain.gx - o.x) ** 2 + (terrain.gz - o.z) ** 2) < infl_rad ** 2
         top[m] = np.maximum(top[m], o.ground + o.height)
 
@@ -128,7 +128,7 @@ def astar3d(
         # inside the inflated crown column (horizontal) or within ``safety``
         # above the crown top (vertical) -> keep a 3-D safety margin
         t = float(top_c[i, j])
-        if t > 0.0 and y < t + c.safety:
+        if t > 0.0 and y < t + c.safety + 2.5:
             return False
         return True
 

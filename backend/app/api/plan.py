@@ -24,6 +24,13 @@ class PlanRequest(BaseModel):
     agl: float = Field(default=12.0, ge=2)
     smooth: bool = True
     planner: str = "3d"
+    # ---- reality layer ---------------------------------------------------
+    wind_speed: float = Field(default=3.0, ge=0.0, le=30.0)
+    wind_dir: float = Field(default=315.0)
+    use_wind: bool = True
+    use_dynamics: bool = True
+    use_takeoff: bool = True
+    battery_soc: float = Field(default=1.0, ge=0.1, le=1.0)
 
 
 def _downsample(matrix, step: int = 2):
@@ -42,6 +49,12 @@ def plan(req: PlanRequest):
             safety=req.safety,
             smooth=req.smooth,
             planner=req.planner,
+            wind_speed=req.wind_speed,
+            wind_dir=req.wind_dir,
+            use_wind=req.use_wind,
+            use_dynamics=req.use_dynamics,
+            use_takeoff=req.use_takeoff,
+            battery_soc=req.battery_soc,
             start=tuple(req.start) if req.start else None,
             goal=tuple(req.goal) if req.goal else None,
         )
@@ -74,4 +87,9 @@ def plan(req: PlanRequest):
         "timeline": res.get("timeline", []),
         "decision": res.get("decision", {}),
         "metrics": res.get("metrics", {}),
+        "vehicle": res.get("vehicle", {}),
+        "wind": res.get("wind", {}),
+        "profile": res.get("profile", {}),
+        "realism": res.get("realism", {}),
+        "safety": res.get("safety", {}),
     }
