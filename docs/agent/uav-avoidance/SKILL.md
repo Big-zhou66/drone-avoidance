@@ -1,4 +1,4 @@
-﻿---
+---
 name: uav-avoidance
 description: 低空无人机智能避障路径规划决策系统（山区环境仿真）——毕设项目专属约定：三层架构、模块接口、指标口径、实验矩阵、开发流程与已知坑。当任务涉及本项目的算法、场景、实验或前端时使用。
 ---
@@ -119,6 +119,7 @@ description: 低空无人机智能避障路径规划决策系统（山区环境�
 19. **回放镜头方向**：3D chase 必须用 heading 做“后上方跟随”（`-heading*behind + side`），不要放在无人机前方回头拍，否则背景常被山体/树挡住；AGL < 24 m 时抬升拉远；近景只画最近 3 s 尾迹，整段轨迹（含起降竖段）投影会变成大三角
 20. **悬停与飞鸟动画**：回放中鸟按 `spawn_t + v·t` 动画（`birdsAt`），3D 近景把鸟缩到 0.7 并隐藏大标签；`hover_log` 区间 HUD 必须优先显示“悬停”（静态 `decision.segments` 未必覆盖鸟悬停）；悬停阶段自动导演切俯视（看无人机 vs 鸟）。注意 `decision.segments` 的 HOVER 也可能是低净空“建议悬停”而实际仍在飞（真实悬停记录在 `hover_log`）；回放 HUD 对没有 `hover_log` 的 HOVER 段显示“绕行”
 21. **回放回归/URL**：`?replay=0` 静态、`?t=22&play=0` 冻结、`?rview=chase|top|profile` 手动、`?view=top` 单独仍保持旧静态俯视；刷新恢复历史、失败态（如 `?battery=20`）不得自动回放，也没有回放按钮；回放中 `data-replay-state/view/auto` 可机读；CDP smoke 11+6+1 项已验证
+22. **树不要用稀疏全树卡片**：旧版 3 张交叉全树贴图近景像草；现由 `frontend/src/three/conifer.js` 用 4 变体实例化 3D 针叶树：树干（锥形圆柱 + `bark.png`）+ 14–16 层枝盘 + 每枝 2–3 张 V 形针叶枝卡 + 深色实体内芯；叶卡必须 `alphaTest` + `customDepthMaterial` 才能让阴影保留叶形；260 棵树约 9 个 InstancedMesh draw call，1600×1000 headless GPU 回放约 57 fps。纹理 `bough_a/b/c.png` 由 `scripts/make_tree_assets.py` 生成；调冠形用 `SHAPES`（width/taper/tiers），调树色用实例 tint 与脚本 `GREENS`；加载失败回退低模锥树。`tree_cards` 旧素材与相关探索脚本已删
 
 ## 现实层（v4，2026-12-21）
 
@@ -135,13 +136,15 @@ description: 低空无人机智能避障路径规划决策系统（山区环境�
 - **UI v4.2**：界面不承载解释性文案/说明段落；阈值（判定 5.5 m）、电量口径（初始可用电量）、感知下限（≥22 m）内嵌控件标签；固定运行栏；首屏 8 项指标；决策分段只显示中文行为 + 触发原因；无数据区段不渲染（无空标题）；失败指标 `—`；所有输入/滑块/NFZ 有 `aria-label`；3D 搜索采样、Home、NFZ、飞鸟编号；localStorage 恢复 + URL 场景参数；俯视显示后端三维净空、剖面显示离地高度（不混用）；2D 实验室标题/导航标明 2D 并提供返回控制台链接
 - **回放 Demo（v4.3）**：`frontend/src/replay/playback.js` 纯函数从 `timeline / decision.segments / dynamic.hover_log / birds` 推导 `buildPlayback / sampleAt / behaviorAt / phaseAt / buildCues / cueAt / birdsAt`（7 个 Node 测试）；成功后自动进入专注回放（失败/恢复不自动播），程序化四旋翼 + 起降/悬停/降落、飞鸟按 `spawn_t` 动画、后上方 chase + 3 s 尾迹、迷你俯视地图；自动导演：起飞 top → chase → 悬停 top → 中段 profile → 降落 chase（短段合并/悬停避让）；底部控制条播放/暂停、拖动、0.5×/1×/2×、自动/手动 3D·俯视·剖面、退出；回放中 `data-replay-state/view/auto` 可机读；`?replay=0`、`?t=&play=0`、`?rview=` 确定性参数；`?view=top` 保持旧静态
 - 待办：通信/GNSS 遮挡（可选）、更强的飞鸟运动预测（当前匀速 + 裕度）、真实返航航迹模拟（当前 RTH 仅为决策/展示标签）
-- 回放后续：更精细的机体/树 LOD 与近景地形、关键事件慢放/暂停、视频导出、真实返航航迹；当前四旋翼为示意模型，近景会暴露树卡片与地形网格，Demo 不做照片级渲染
+- **树木建模（v4.4）**：`src/three/conifer.js` 程序化 3D 针叶林替代稀疏全树卡片；4 变体（不同冠幅/锥度/层数）× 每棵随机 yaw/微倾/宽高/绿色 tint；260 棵 = 1 树干 + 4×2 变体/内芯 InstancedMesh；`scripts/make_tree_assets.py` 生成 bough_a/b/c 与 bark；叶卡 alphaTest + customDepthMaterial 阴影；实测 57 fps；截图 `replay_climb.png` / `replay_chase.png` / `replay_landing.png` 已更新
+- 回放后续：近景地形纹理、机体细节、关键事件慢放/暂停、视频导出、真实返航航迹；当前四旋翼与针叶树均为示意/风格化模型，近景枝片仍为 alpha 卡片，Demo 不做照片级渲染
 
 ## 当前阶段（2026-12）
 
 - ✅ M0 骨架、M1 引擎（A*/3D/APF/决策/指标/benchmark）
 - ✅ v4 现实层 + v4.1 控制台：现实约束、NFZ、感知滚动重规划、失效保护决策级、逐鸟/悬停时间线、3D 搜索采样、历史/导出/URL、布局重排
 - ✅ v4.3 回放 Demo：单时间轴 + 四旋翼飞行/悬停/降落动画 + 飞鸟动画 + 自动导播（俯视/剖面/3D 跟随）+ 迷你地图 + 播放控制 + URL 冻结帧；11+6+1 项 CDP smoke 与 7 项回放单测通过
+- ✅ v4.4 树木建模：程序化 3D 针叶树（4 变体实例化 + 针叶枝卡 + 树干/树皮 + 内芯）替代全树卡片；260 棵约 57 fps；旧 `tree_cards` 与旧探索脚本清理
 - ⚠️ M2 数据库/Celery 未接；M4 动态只做悬停；**RTH 仅决策/展示标签（未模拟真实返航航迹）**；M5 实验未接界面
 - ❌ 待补：通信/GNSS 遮挡、真实返航航迹、密度 +50% 实验、50 次蒙特卡洛界面、对比/消融
 - 🔬 YOLO 样例已跑通（真实鸟图 2 只，90–115 ms/帧），未接入系统
