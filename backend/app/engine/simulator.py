@@ -49,14 +49,28 @@ ACTION_LABELS = {
 }
 
 
-def search_payload_3d(samples) -> dict:
-    return {
+def search_payload_3d(samples, trace=None, expanded=None, open_peak=None) -> dict:
+    """Compact search-process payload for the 3-D planning replay.
+
+    ``order`` keeps the historical [x, y, z] expansion list; ``trace`` adds the
+    sampled search tree as [x, y, z, parent_x, parent_y, parent_z].
+    """
+    payload = {
         "mode": "3d",
         "order": [
             [round(float(x), 1), round(float(y), 1), round(float(z), 1)]
             for x, y, z in (samples or [])
         ],
     }
+    if trace:
+        payload["trace"] = [
+            [round(float(v), 1) for v in row[:6]] for row in trace[:600]
+        ]
+    if expanded is not None:
+        payload["expanded"] = int(expanded)
+    if open_peak is not None:
+        payload["open_peak"] = int(open_peak)
+    return payload
 
 
 def pick_endpoints(
@@ -244,6 +258,8 @@ def plan_with_perception(
     elapsed = 0.0
     step_len = max(10.0, float(sensor_range) * 0.6)
     search_pool: list[tuple[float, float, float]] = []
+    trace_pool: list[tuple[float, float, float, float, float, float]] = []
+    open_peak_max = 0
 
     def _pack(reason: str) -> dict:
         stride_s = max(1, len(search_pool) // 600)
@@ -251,8 +267,10 @@ def plan_with_perception(
             "replans": replans,
             "reason": reason,
             "expanded": expanded,
+            "open_peak": open_peak_max,
             "elapsed_ms": elapsed,
             "search_sample": search_pool[::stride_s][:600],
+            "search_trace": trace_pool[::stride_s][:600],
         }
 
     for _ in range(max_replans + 1):
@@ -261,6 +279,8 @@ def plan_with_perception(
         expanded += plan.expanded
         elapsed += plan.elapsed_ms
         search_pool.extend(plan.search_sample)
+        trace_pool.extend(plan.trace)
+        open_peak_max = max(open_peak_max, plan.open_peak)
         if not plan.success:
             return None, _pack(plan.reason)
 
@@ -411,13 +431,19 @@ def run_mission(
                         "感知受限规划失败：" + _why + _extra
                         + "；建议调大感知半径或设为 0（全知）"
                     )
-                result["search"] = search_payload_3d(pstats.get("search_sample", []))
+                result["search"] = search_payload_3d(
+                    pstats.get("search_sample", []),
+                    pstats.get("search_trace", []),
+                    pstats.get("expanded"),
+                    pstats.get("open_peak"),
+                )
                 return mark_no_solution(
                     result, detail, obstacles, safety_eff,
                     failure_code="PERCEPTION", failure_reason=detail,
                 )
             traj = [tuple(p) for p in ppath]
             search_sample = pstats.get("search_sample", [])
+            search_trace = pstats.get("search_trace", [])
             plan_path = ppath
             result["plan"] = {
                 "success": True,
@@ -434,7 +460,9 @@ def run_mission(
             plan3d = astar3d(terrain, obstacles, start, goal, cfg=Plan3DConfig(safety=safety_eff))
             result["plan"] = plan3d.summary()
             if not plan3d.success:
-                result["search"] = search_payload_3d(plan3d.search_sample)
+                result["search"] = search_payload_3d(
+                    plan3d.search_sample, plan3d.trace, plan3d.expanded, plan3d.open_peak
+                )
                 return mark_no_solution(
                     result,
                     "no solution: " + str(plan3d.reason),
@@ -445,6 +473,7 @@ def run_mission(
                 )
             traj = [tuple(p) for p in plan3d.path]
             search_sample = plan3d.search_sample
+            search_trace = plan3d.trace
             plan_path = plan3d.path
             result["local"] = {"status": "arrived", "replans": 0, "min_clearance": None}
 
@@ -452,7 +481,16 @@ def run_mission(
             traj = chaikin(traj, iterations=1)
         result["plan_path"] = [[round(x, 2), round(y, 2), round(z, 2)] for x, y, z in plan_path]
         result["plan_xy"] = [[round(x, 2), round(z, 2)] for x, y, z in plan_path]
-        result["search"] = search_payload_3d(search_sample) if search_sample else {}
+        result["search"] = (
+            search_payload_3d(
+                search_sample,
+                search_trace,
+                result["plan"].get("expanded"),
+                result["plan"].get("open_peak"),
+            )
+            if search_sample
+            else {}
+        )
     else:
         plan = astar(
             terrain,
@@ -495,13 +533,30 @@ def run_mission(
 
         order = plan.closed_order
         stride = max(1, len(order) // 2500)
+
+        def _trace3(x: float, z: float):
+            return (
+                round(float(x), 1),
+                round(float(terrain.height_at(x, z) + flight_agl), 1),
+                round(float(z), 1),
+            )
+
+        trace3 = []
+        for tx, tz, tpx, tpz in plan.trace:
+            x3, y3, z3 = _trace3(tx, tz)
+            px3, py3, pz3 = _trace3(tpx, tpz)
+            trace3.append([x3, y3, z3, px3, py3, pz3])
         result["search"] = {
+            "mode": "2.5d",
             "total": len(order),
             "stride": stride,
+            "expanded": plan.expanded,
+            "open_peak": plan.open_peak,
             "order": [
                 [round(float(terrain.xs[i]), 1), round(float(terrain.xs[j]), 1)]
                 for i, j in order[::stride]
             ],
+            "trace": trace3,
         }
 
     # ---------------------------------------------- take-off / landing legs

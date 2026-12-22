@@ -45,6 +45,8 @@ class PlanResult:
     elapsed_ms: float = 0.0
     closed: list[tuple[int, int]] = field(default_factory=list)
     closed_order: list[tuple[int, int]] = field(default_factory=list)
+    # sampled tree in world x/z: [x, z, parent_x, parent_z]
+    trace: list[tuple[float, float, float, float]] = field(default_factory=list)
     open_at_end: list[tuple[int, int]] = field(default_factory=list)
     success: bool = False
     reason: str = ""
@@ -108,6 +110,7 @@ def astar(
     parent: dict[tuple[int, int], tuple[int, int]] = {}
     closed: set[tuple[int, int]] = set()
     closed_order: list[tuple[int, int]] = []
+    trace_all: list[tuple[float, float, float, float]] = []
     open_peak = 1
     expanded = 0
 
@@ -121,6 +124,16 @@ def astar(
         closed.add((i, j))
         closed_order.append((i, j))
         expanded += 1
+        # search-tree sample for the planning-process replay (world x/z)
+        par_ij = parent.get((i, j))
+        xi = float(terrain.xs[i])
+        zi = float(terrain.xs[j])
+        if par_ij is not None:
+            pxi = float(terrain.xs[par_ij[0]])
+            pzi = float(terrain.xs[par_ij[1]])
+        else:
+            pxi, pzi = xi, zi
+        trace_all.append((xi, zi, pxi, pzi))
 
         if (i, j) == (gi, gj):
             found = True
@@ -163,6 +176,8 @@ def astar(
     result.closed_order = closed_order
     result.open_at_end = [(i, j) for _, i, j in open_q[:200]]
     result.elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    stride_t = max(1, len(trace_all) // 800)
+    result.trace = trace_all[::stride_t][:800]
 
     if not found:
         if result.reason == "no path":

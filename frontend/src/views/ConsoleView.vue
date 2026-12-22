@@ -1,10 +1,11 @@
-<template>
+﻿<template>
   <div
     class="console"
-    :class="{ 'replay-on': replay.active }"
+    :class="{ 'focus-on': replay.active || planning.active }"
     :data-replay-state="replayState"
     :data-replay-view="replay.active ? replay.view : 'idle'"
     :data-replay-auto="replay.active && replay.auto ? '1' : '0'"
+    :data-plan-state="planning.active ? planning.phase : 'idle'"
   >
     <!-- ---------------- left: settings ---------------- -->
     <aside class="panel left">
@@ -102,20 +103,20 @@
 
     <!-- ---------------- center: 3d ---------------- -->
     <div class="stage">
-      <div class="view-tabs" v-if="!replay.active">
+      <div class="view-tabs" v-if="!replay.active && !planning.active">
         <button :class="{ active: viewMode === 'global' }" @click="viewMode = 'global'">全局 3D</button>
         <button :class="{ active: viewMode === 'top' }" @click="viewMode = 'top'">俯视</button>
         <button :class="{ active: viewMode === 'profile' }" @click="viewMode = 'profile'">剖面</button>
       </div>
-      <div class="cam-tabs" v-if="!replay.active" v-show="viewMode === 'global'">
+      <div class="cam-tabs" v-if="!replay.active && !planning.active" v-show="viewMode === 'global'">
         <button @click="setCamera('iso')">等距</button>
         <button @click="setCamera('top')">俯视</button>
         <button @click="setCamera('side')">侧视</button>
       </div>
-      <div class="pick-state" v-if="!replay.active && pickMode">
+      <div class="pick-state" v-if="!replay.active && !planning.active && pickMode">
         选择{{ pickMode === 'start' ? '起点' : '终点' }}
       </div>
-      <div class="stage-badge" v-if="!replay.active && data">
+      <div class="stage-badge" v-if="!replay.active && !planning.active && data">
         <span :class="data.plan?.success ? 'ok' : 'bad'">● {{ data.plan?.success ? '规划完成' : '规划失败' }}</span>
         <span v-if="data.plan?.success">{{ data.plan.expanded }} 节点</span>
         <span v-if="data.plan?.success">{{ data.plan.elapsed_ms }} ms</span>
@@ -138,6 +139,29 @@
         :trajectory="data?.trajectory"
         :terrain="data?.terrain"
       />
+
+      <!-- planning process: search wave + search tree + backtrace -->
+      <template v-if="planning.active">
+        <div class="planning-hud">
+          <div class="planning-top">
+            <span class="replay-tag">规划</span>
+            <b>{{ planning.mode === '2.5d' ? '2.5D A* + APF' : '3D A*' }}</b>
+            <span class="plan-steps">
+              <span :class="{ active: planning.phase === 'search', done: planning.phase !== 'search' }">搜索</span><i>→</i>
+              <span :class="{ active: planning.phase === 'backtrace', done: planning.phase === 'smooth' }">回溯</span><i>→</i>
+              <span :class="{ active: planning.phase === 'smooth' }">平滑</span><i>→</i>
+              <span>回放</span>
+            </span>
+          </div>
+          <div class="plan-bar"><i :style="{ width: (planning.progress * 100).toFixed(1) + '%' }"></i></div>
+          <div class="plan-meta">
+            <span>扩展 {{ planning.expanded.toLocaleString() }} / {{ planning.total.toLocaleString() }}</span>
+            <span v-if="planning.samples">采样 {{ planning.samples }}</span>
+            <span v-if="planning.openPeak">开放集峰值 {{ planning.openPeak.toLocaleString() }}</span>
+          </div>
+        </div>
+        <button class="plan-skip" type="button" aria-label="跳过规划过程" @click="skipPlanning">跳过</button>
+      </template>
 
       <!-- replay demo: one stage, a 3D chase camera + synced top/profile views -->
       <template v-if="replay.active">
@@ -355,6 +379,11 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import TopDownView from '../components/TopDownView.vue'
 import ProfileView from '../components/ProfileView.vue'
 import { buildConiferForest } from '../three/conifer.js'
+import { buildPlanShow } from '../three/planTrace.js'
+import { buildTerrainGeometry, makeTerrainTextures } from '../three/terrainSurface.js'
+import { makeAlpineSky } from '../three/sky.js'
+import { buildVillage } from '../three/buildings.js'
+import { makeBird } from '../three/birds.js'
 import {
   buildPlayback,
   sampleAt,
@@ -378,6 +407,12 @@ const INITIAL_REPLAY_T = QS.has('t') && Number.isFinite(Number(QS.get('t'))) ? N
 const INITIAL_REPLAY_PLAY = QS.get('play') !== '0'
 const INITIAL_REPLAY_VIEW = QS.get('rview') || null
 const REDUCED_MOTION = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+// ?planning=0 skips the search-process stage and goes straight to replay.
+const PLANNING_OFF = QS.get('planning') === '0'
+const PLAN_SEARCH_MS = 5200
+const PLAN_BACK_MS = 1500
+const PLAN_SMOOTH_MS = 1000
+const PLAN_TOTAL_MS = PLAN_SEARCH_MS + PLAN_BACK_MS + PLAN_SMOOTH_MS
 const pickMode = ref(null)
 const loading = ref(false)
 const error = ref('')
@@ -392,6 +427,16 @@ const replay = reactive({
   auto: true,
   view: 'chase',
   duration: 0,
+})
+const planning = reactive({
+  active: false,
+  phase: 'search', // search | backtrace | smooth
+  progress: 0,
+  expanded: 0,
+  total: 0,
+  samples: 0,
+  openPeak: 0,
+  mode: '3d',
 })
 const playT = ref(0)
 const playSample = ref(null)
@@ -472,6 +517,7 @@ function applyQueryOverrides(qp) {
 
 let scene, camera, renderer, controls, raycaster
 let terrainMesh = null
+let terrainTextures = []
 let treeMesh = null
 let buildingMesh = null
 let birdGroup = null
@@ -494,6 +540,11 @@ let droneRotors = []
 let droneTrail = null
 let birdObjects = []
 let playbackModel = null
+let planShow = null
+let planStartedAt = 0
+let planElapsed = 0
+let planLastUi = 0
+let planSmoothShown = false
 let replayTime = 0
 let replayLastUi = 0
 let replaySnapCam = true
@@ -625,37 +676,30 @@ function makeLabel(text, x, y, z, color = '#dbe7ee') {
   return sp
 }
 
-function makeSkyTexture() {
-  const canvas = document.createElement('canvas')
-  canvas.width = 4
-  canvas.height = 256
-  const ctx = canvas.getContext('2d')
-  const g = ctx.createLinearGradient(0, 0, 0, 256)
-  g.addColorStop(0, '#0d1e31')
-  g.addColorStop(0.55, '#1d3d59')
-  g.addColorStop(1, '#3e6074')
-  ctx.fillStyle = g
-  ctx.fillRect(0, 0, 4, 256)
-  const tex = new THREE.CanvasTexture(canvas)
-  tex.colorSpace = THREE.SRGBColorSpace
-  return tex
-}
-
 function initScene() {
   const host = stageRef.value
   scene = new THREE.Scene()
-  scene.background = makeSkyTexture()
-  scene.fog = new THREE.Fog(0x24435e, 650, 1700)
+  scene.background = makeAlpineSky()
+  scene.fog = new THREE.Fog(0xb4cbdc, 720, 1950)
 
   camera = new THREE.PerspectiveCamera(42, host.clientWidth / host.clientHeight, 1, 3000)
   camera.position.set(430, 390, 470)
 
-  renderer = new THREE.WebGLRenderer({ antialias: true })
+  renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
   renderer.shadowMap.enabled = true
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap
+  renderer.shadowMap.type = THREE.PCFShadowMap
+  // Sun + shadow camera are fixed: cache the shadow map and refresh it on
+  // demand (scene rebuilds) or at ~11 Hz during replay for the moving drone.
+  // Rendering terrain/trees into the shadow map every frame was the single
+  // biggest frame-time cost in the overview/chase views.
+  renderer.shadowMap.autoUpdate = false
+  renderer.shadowMap.needsUpdate = true
   renderer.toneMapping = THREE.ACESFilmicToneMapping
-  renderer.toneMappingExposure = 1.12
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+  renderer.toneMappingExposure = 1.06
+  // Render at >=1.5x even on 1x displays: big win for thin branches, shadows
+  // and foliage edges (the "mosaic" look at native 1x resolution).
+  const renderScale = Math.min(2.4, Math.max(window.devicePixelRatio || 1, 1.5))
+  renderer.setPixelRatio(renderScale)
   renderer.setSize(host.clientWidth, host.clientHeight)
   host.appendChild(renderer.domElement)
 
@@ -670,6 +714,7 @@ function initScene() {
   sun.position.set(-120, 360, 90)
   sun.castShadow = true
   sun.shadow.mapSize.set(2048, 2048)
+  sun.shadow.normalBias = 0.5
   sun.shadow.camera.left = -280
   sun.shadow.camera.right = 280
   sun.shadow.camera.top = 280
@@ -726,19 +771,31 @@ function initScene() {
   observer.observe(host)
 
   let lastFrame = performance.now()
+  let shadowLastAt = 0
   const loop = () => {
     animId = requestAnimationFrame(loop)
     const now = performance.now()
     const dt = Math.min(0.1, Math.max(0, (now - lastFrame) / 1000))
     lastFrame = now
-    if (replay.active) {
+    if (planning.active) {
+      advancePlanning()
+    } else if (replay.active) {
       advanceReplay(dt)
     } else {
       controls.update()
     }
+    // moving drone/birds need fresh shadows; paused/static frames reuse the cache
+    if (replay.active && replay.playing && now - shadowLastAt > 90) {
+      renderer.shadowMap.needsUpdate = true
+      shadowLastAt = now
+    }
     renderer.render(scene, camera)
   }
   loop()
+}
+
+function markShadowsDirty() {
+  if (renderer) renderer.shadowMap.needsUpdate = true
 }
 
 function disposeGroup(group) {
@@ -756,41 +813,24 @@ function disposeGroup(group) {
 
 function buildTerrain(grid) {
   if (terrainMesh) disposeGroup(terrainMesh)
+  for (const t of terrainTextures) t.dispose()
+  terrainTextures = []
   const N = grid.length
   const extent = data.value?.terrain?.extent || 200
-  const geo = new THREE.PlaneGeometry(extent * 2, extent * 2, N - 1, N - 1)
-  geo.rotateX(-Math.PI / 2)
-  const pos = geo.attributes.position
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i)
-    const z = pos.getZ(i)
-    const gi = Math.min(N - 1, Math.max(0, Math.round(((x + extent) / (2 * extent)) * (N - 1))))
-    const gj = Math.min(N - 1, Math.max(0, Math.round(((z + extent) / (2 * extent)) * (N - 1))))
-    pos.setY(i, grid[gi][gj])
-  }
-  geo.computeVertexNormals()
+  // 1.5x visual mesh (~1.3 m) keeps ridge silhouettes smooth; simulation grid stays 2 m
+  const geo = buildTerrainGeometry(grid, extent, 1.5)
+  const { map, bump } = makeTerrainTextures(grid, extent)
+  map.anisotropy = 8
+  bump.anisotropy = 4
+  terrainTextures = [map, bump]
 
-  // height-banded vertex colours: readable relief instead of a flat mud colour
-  const colors = new Float32Array(pos.count * 3)
-  const cLow = new THREE.Color(0x37623d)
-  const cMid = new THREE.Color(0x6e8c62)
-  const cRock = new THREE.Color(0x8f8b7c)
-  const cSnow = new THREE.Color(0xf2f5f0)
-  let hmax = 0
-  for (let i = 0; i < pos.count; i++) hmax = Math.max(hmax, pos.getY(i))
-  for (let i = 0; i < pos.count; i++) {
-    const t = hmax > 0 ? pos.getY(i) / hmax : 0
-    let c
-    if (t < 0.45) c = cLow.clone().lerp(cMid, t / 0.45)
-    else if (t < 0.72) c = cMid.clone().lerp(cRock, (t - 0.45) / 0.27)
-    else c = cRock.clone().lerp(cSnow, Math.min(1, (t - 0.72) / 0.22))
-    colors[i * 3] = c.r
-    colors[i * 3 + 1] = c.g
-    colors[i * 3 + 2] = c.b
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
-
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0.0 })
+  const mat = new THREE.MeshStandardMaterial({
+    map,
+    bumpMap: bump,
+    bumpScale: 1.7,
+    roughness: 0.96,
+    metalness: 0.0,
+  })
   terrainMesh = new THREE.Mesh(geo, mat)
   terrainMesh.name = 'terrain'
   terrainMesh.receiveShadow = true
@@ -862,6 +902,7 @@ function buildTrees(trees) {
   treeMesh = new THREE.Group()
   treeMesh.add(trunk, crown1, crown2)
   scene.add(treeMesh)
+  markShadowsDirty()
 }
 
 function buildSearch(search) {
@@ -923,39 +964,7 @@ function buildBuildings(buildings) {
     buildingMesh = null
   }
   if (!buildings || !buildings.length) return
-
-  const dummy = new THREE.Object3D()
-  const body = new THREE.InstancedMesh(
-    new THREE.CylinderGeometry(1, 1, 1, 10),
-    new THREE.MeshLambertMaterial({ color: 0xa9b8c4 }),
-    buildings.length
-  )
-  const roof = new THREE.InstancedMesh(
-    new THREE.ConeGeometry(1, 1, 10),
-    new THREE.MeshLambertMaterial({ color: 0x8a3a3a }),
-    buildings.length
-  )
-  body.castShadow = true
-  roof.castShadow = true
-
-  buildings.forEach((b, i) => {
-    const [x, z, ground, radius, height] = b
-    dummy.position.set(x, ground + height * 0.42, z)
-    dummy.scale.set(radius, height * 0.85, radius)
-    dummy.updateMatrix()
-    body.setMatrixAt(i, dummy.matrix)
-
-    dummy.position.set(x, ground + height * 0.92, z)
-    dummy.scale.set(radius * 1.05, height * 0.16, radius * 1.05)
-    dummy.updateMatrix()
-    roof.setMatrixAt(i, dummy.matrix)
-  })
-
-  body.instanceMatrix.needsUpdate = true
-  roof.instanceMatrix.needsUpdate = true
-
-  buildingMesh = new THREE.Group()
-  buildingMesh.add(body, roof)
+  buildingMesh = buildVillage(buildings)
   scene.add(buildingMesh)
 }
 
@@ -968,54 +977,58 @@ function buildBirds(birds) {
     return
   }
   birds.forEach((b) => {
-    // Each bird is a movable group; local coordinates let replay animation
-    // reposition the sphere, label and direction arrow together.
-    const g = new THREE.Group()
-    const geo = new THREE.SphereGeometry(2.2, 12, 12)
-    const mat = new THREE.MeshBasicMaterial({ color: 0xff5d73, depthTest: false, depthWrite: false })
-    const m = new THREE.Mesh(geo, mat)
-    m.renderOrder = 15
-    g.add(m)
+    // Each bird is a movable group with a flapping silhouette; the direction
+    // line shows its constant-velocity vector.
+    const { group: g, wingL, wingR } = makeBird()
+    g.scale.setScalar(1.0)
 
     const lb = makeLabel(`鸟 #${b.id}`, 0, 10, 0, '#ff9baa')
     lb.scale.set(13, 3.2, 1)
     g.add(lb)
 
-    const dir = new THREE.Vector3(b.vx, b.vy || 0, b.vz).normalize().multiplyScalar(24)
+    // the group is yaw-aligned to the velocity, so the direction line is local +Z
     const geoLine = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(0, 0, 0),
-      new THREE.Vector3(dir.x, dir.y, dir.z),
+      new THREE.Vector3(0, 0, 24),
     ])
     const lineMat = new THREE.LineBasicMaterial({ color: 0xff5d73, transparent: true, opacity: 0.5 })
     g.add(new THREE.Line(geoLine, lineMat))
 
     g.position.set(b.x0, b.y0, b.z0)
+    g.rotation.y = Math.atan2(b.vx || 0, b.vz || 0)
     birdGroup.add(g)
-    birdObjects.push({ group: g, bird: b, label: lb })
+    birdObjects.push({ group: g, bird: b, label: lb, wingL, wingR })
   })
   scene.add(birdGroup)
 }
 
 function resetBirds() {
-  for (const { group, bird, label } of birdObjects) {
+  for (const { group, bird, label, wingL, wingR } of birdObjects) {
     group.visible = true
     group.scale.setScalar(1)
     if (label) label.visible = true
+    if (wingL) wingL.rotation.z = -0.16
+    if (wingR) wingR.rotation.z = 0.16
+    group.rotation.y = Math.atan2(bird.vx || 0, bird.vz || 0)
     group.position.set(bird.x0, bird.y0, bird.z0)
   }
 }
 
 function syncReplayBirds(t) {
   const alive = new Map(birdsAt(data.value, t).map((b) => [b.id, b]))
-  for (const { group, bird, label } of birdObjects) {
+  for (const { group, bird, label, wingL, wingR } of birdObjects) {
     const cur = alive.get(bird.id)
     if (!cur) {
       group.visible = false
     } else {
       group.visible = true
-      // close-up: keep the bird as a small directional marker, drop the big label
-      group.scale.setScalar(0.7)
+      // close-up: keep the bird as a readable flapping silhouette, drop the label
+      group.scale.setScalar(0.86)
       if (label) label.visible = false
+      group.rotation.y = Math.atan2(bird.vx || 0, bird.vz || 0)
+      const flap = Math.sin(t * 13 + bird.id * 1.9) * 0.55
+      if (wingL) wingL.rotation.z = -0.16 - flap
+      if (wingR) wingR.rotation.z = 0.16 + flap
       group.position.set(cur.x, cur.y, cur.z)
     }
   }
@@ -1093,7 +1106,7 @@ function loadTreeModel() {
   Promise.all(urls.map((u) => loader.loadAsync(u))).then((texs) => {
     texs.forEach((t) => {
       t.colorSpace = THREE.SRGBColorSpace
-      t.anisotropy = 4
+      t.anisotropy = 8
     })
     const bark = texs[3]
     bark.wrapS = THREE.RepeatWrapping
@@ -1111,16 +1124,28 @@ function scatterRocks() {
   if (rockGroup) disposeGroup(rockGroup)
   rockGroup = new THREE.Group()
 
-  for (let i = 0; i < 28; i++) {
-    const x = ((i * 73) % 380) - 190
-    const z = ((i * 137) % 380) - 190
+  const placed = []
+  for (let i = 0; i < 64 && placed.length < 44; i++) {
+    const x = ((i * 97 + 31) % 380) - 190
+    const z = ((i * 151 + 17) % 380) - 190
     const y = terrainAt(x, z)
-    if (y < 18) continue
+    if (y < 20) continue
+    // keep boulders off the village footprints and the NFZ clearances
+    if (placed.some(([px, pz]) => Math.hypot(x - px, z - pz) < 16)) continue
+    const hitBuilding = (data.value.buildings || []).some(
+      (b) => Math.hypot(x - b[0], z - b[1]) < b[3] * 2.2,
+    )
+    if (hitBuilding) continue
+    const hitNfz = (data.value.nfz || []).some(
+      (n) => Math.hypot(x - n[0], z - n[1]) < n[2] + 6,
+    )
+    if (hitNfz) continue
+    placed.push([x, z])
     const rock = rockProto.clone(true)
-    const s = 2.6 + (i % 5) * 1.1
-    rock.position.set(x, y + 0.6, z)
-    rock.scale.set(s, s, s)
-    rock.rotation.y = i * 1.31
+    const s = 2.0 + ((i * 3) % 7) * 0.85
+    rock.position.set(x, y + 0.45, z)
+    rock.scale.set(s, s * (0.8 + ((i * 5) % 3) * 0.12), s)
+    rock.rotation.set(0, i * 1.31, ((i % 5) - 2) * 0.04)
     rock.traverse((o) => {
       if (o.isMesh) {
         o.castShadow = true
@@ -1130,31 +1155,90 @@ function scatterRocks() {
     rockGroup.add(rock)
   }
   scene.add(rockGroup)
+  markShadowsDirty()
+}
+
+function makeNfzWallTexture() {
+  const cv = document.createElement('canvas')
+  cv.width = 512
+  cv.height = 256
+  const ctx = cv.getContext('2d')
+  const g = ctx.createLinearGradient(0, 256, 0, 0)
+  g.addColorStop(0, 'rgba(255,110,110,0.42)')
+  g.addColorStop(0.35, 'rgba(255,110,110,0.16)')
+  g.addColorStop(1, 'rgba(255,130,130,0.03)')
+  ctx.fillStyle = g
+  ctx.fillRect(0, 0, 512, 256)
+  // horizontal scan bands
+  for (let y = 10; y < 256; y += 26) {
+    ctx.fillStyle = `rgba(255,170,160,${y < 100 ? 0.22 : 0.1})`
+    ctx.fillRect(0, y, 512, 2)
+  }
+  // vertical fence posts / dashed grid
+  for (let x = 0; x < 512; x += 64) {
+    ctx.fillStyle = 'rgba(255,130,120,0.24)'
+    ctx.fillRect(x, 0, 2, 256)
+    for (let y = 22; y < 360; y += 48) ctx.fillRect(x - 2, y, 6, 20)
+  }
+  const tex = new THREE.CanvasTexture(cv)
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.wrapS = THREE.RepeatWrapping
+  return tex
 }
 
 function buildNFZ(zones) {
   if (nfzGroup) {
+    nfzGroup.userData?.wallTex?.dispose()
     disposeGroup(nfzGroup)
     nfzGroup = null
   }
   if (!zones || !zones.length || !scene) return
   nfzGroup = new THREE.Group()
+  const wallTex = makeNfzWallTexture()
+  nfzGroup.userData.wallTex = wallTex
+  const NFZ_H = 70
   for (const [x, z, r] of zones) {
     const y = terrainAt(x, z)
     const cyl = new THREE.Mesh(
-      new THREE.CylinderGeometry(r, r, 100, 40, 1, true),
-      new THREE.MeshBasicMaterial({ color: 0xff5a5a, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false })
+      new THREE.CylinderGeometry(r, r, NFZ_H, 48, 1, true),
+      new THREE.MeshBasicMaterial({
+        map: wallTex,
+        color: 0xffb3aa,
+        transparent: true,
+        opacity: 0.8,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
     )
-    cyl.position.set(x, y + 50, z)
+    cyl.position.set(x, y + NFZ_H / 2, z)
     nfzGroup.add(cyl)
+
+    // ground boundary rings
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(Math.max(1, r - 1.2), r, 56),
-      new THREE.MeshBasicMaterial({ color: 0xff6b6b, side: THREE.DoubleSide, transparent: true, opacity: 0.9 })
+      new THREE.RingGeometry(Math.max(1, r - 0.9), r, 64),
+      new THREE.MeshBasicMaterial({ color: 0xff6b6b, side: THREE.DoubleSide, transparent: true, opacity: 0.85, depthWrite: false })
     )
     ring.rotation.x = -Math.PI / 2
-    ring.position.set(x, y + 1.2, z)
+    ring.position.set(x, y + 1.1, z)
     nfzGroup.add(ring)
-    const lb = makeLabel('禁飞区', x, y + 106, z, '#ff9b8d')
+    const inner = new THREE.Mesh(
+      new THREE.RingGeometry(Math.max(0.5, r - 2.0), Math.max(0.8, r - 1.4), 64),
+      new THREE.MeshBasicMaterial({ color: 0xff9b8d, side: THREE.DoubleSide, transparent: true, opacity: 0.35, depthWrite: false })
+    )
+    inner.rotation.x = -Math.PI / 2
+    inner.position.set(x, y + 1.1, z)
+    nfzGroup.add(inner)
+
+    // top rim so the visual volume reads as a cylinder
+    const top = new THREE.Mesh(
+      new THREE.RingGeometry(Math.max(1, r - 0.9), r, 64),
+      new THREE.MeshBasicMaterial({ color: 0xff9b90, side: THREE.DoubleSide, transparent: true, opacity: 0.3, depthWrite: false })
+    )
+    top.rotation.x = -Math.PI / 2
+    top.position.set(x, y + NFZ_H, z)
+    nfzGroup.add(top)
+
+    const lb = makeLabel('禁飞区', x, y + NFZ_H + 6, z, '#ffb3aa')
     lb.scale.set(16, 4, 1)
     nfzGroup.add(lb)
   }
@@ -1451,7 +1535,10 @@ function applyReplayFrame(dt, snap = false, forceUi = false) {
   camera.lookAt(camLook)
 
   const now = performance.now()
-  if (forceUi || now - replayLastUi > 32) {
+  // 15 Hz HUD/mini-map updates: keeps the 3D camera smooth while the clock,
+  // slider and mini-map still feel live (updating the whole console at 30 Hz
+  // roughly halved the frame rate on integrated GPUs).
+  if (forceUi || now - replayLastUi > 65) {
     replayLastUi = now
     playT.value = t
     playSample.value = { ...sample }
@@ -1480,7 +1567,173 @@ function advanceReplay(dtRaw) {
   applyReplayFrame(dt, ended, ended)
 }
 
-function startReplay({ t = 0, playing = true, view = null } = {}) {
+function shouldShowPlanning() {
+  const d = data.value
+  const s = d?.search
+  // Show the planning process whenever a plan + search trace exist, even if
+  // the mission ends in RETURN/HOVER (2.5D comparison / battery protection):
+  // the search stage still explains how the route was found, then the console
+  // restores the static result instead of entering replay.
+  const hasPlan = !!(d?.plan?.success && s && (s.order?.length || s.trace?.length))
+  return !!(
+    hasPlan &&
+    AUTO_REPLAY &&
+    !PLANNING_OFF &&
+    !REDUCED_MOTION &&
+    INITIAL_REPLAY_T === null &&
+    !INITIAL_REPLAY_VIEW
+  )
+}
+
+function beginPlanningShowcase() {
+  if (!shouldShowPlanning()) {
+    startReplay()
+    return
+  }
+  const search = data.value?.search || {}
+  if (!(search.order?.length || search.trace?.length)) {
+    startReplay()
+    return
+  }
+  planShow = buildPlanShow({
+    search,
+    rawPath: data.value?.path || [],
+    terrainAt,
+    agl: Number(form.agl) || 12,
+  })
+  if (!planShow.totalSamples) {
+    planShow.dispose()
+    planShow = null
+    startReplay()
+    return
+  }
+  // Remember the user's pre-run view so exiting the replay returns there.
+  savedViewMode = viewMode.value
+  savedCamera = { pos: camera.position.clone(), target: controls.target.clone() }
+  if (pickMode.value) pickMode.value = null
+  if (pathRevealTimer) {
+    clearTimeout(pathRevealTimer)
+    pathRevealTimer = 0
+  }
+  viewMode.value = 'global'
+  if (pathGroup) pathGroup.visible = false
+  if (searchGroup) searchGroup.visible = false
+  if (directGroup) directGroup.visible = false
+  if (markerGroup) markerGroup.visible = true
+  setCamera('iso')
+  // slightly tighter than the overview iso so search nodes/edges read clearly
+  camera.position.set(330, 305, 380)
+  controls.target.set(0, 100, 0)
+  controls.update()
+  controls.enabled = false
+  planShow.group.visible = true
+  scene.add(planShow.group)
+  planning.active = true
+  planning.phase = 'search'
+  planning.mode = planShow.mode
+  planning.total = planShow.expanded || planShow.totalSamples
+  planning.samples = planShow.totalSamples
+  planning.openPeak = planShow.openPeak
+  planning.expanded = 0
+  planning.progress = 0
+  planElapsed = 0
+  planStartedAt = performance.now()
+  planLastUi = 0
+  planSmoothShown = false
+  planShow.update({ expand: 0, back: 0, smooth: 0, pulse: 0 })
+}
+
+function cancelPlanning() {
+  if (!planning.active) return
+  planning.active = false
+  if (planShow) {
+    planShow.dispose()
+    planShow = null
+  }
+  planElapsed = 0
+  planSmoothShown = false
+  controls.enabled = true
+  if (savedCamera) {
+    camera.position.copy(savedCamera.pos)
+    controls.target.copy(savedCamera.target)
+    controls.update()
+  }
+  viewMode.value = savedViewMode || 'global'
+  markShadowsDirty()
+}
+
+function restorePlanningStatic() {
+  controls.enabled = true
+  if (savedCamera) {
+    camera.position.copy(savedCamera.pos)
+    controls.target.copy(savedCamera.target)
+    controls.update()
+  }
+  viewMode.value = savedViewMode || 'global'
+  if (pathGroup) pathGroup.visible = true
+  if (searchGroup) searchGroup.visible = true
+  if (directGroup) directGroup.visible = true
+  if (markerGroup) markerGroup.visible = true
+  markShadowsDirty()
+}
+
+function advancePlanning() {
+  if (!planning.active || !planShow) return
+  // Wall-clock driven: low frame rates / throttled tabs must not stretch the
+  // planning stage to a crawl. All plan timings are in milliseconds.
+  planElapsed = Math.min(
+    PLAN_TOTAL_MS,
+    Math.max(0, performance.now() - planStartedAt),
+  )
+  const searchU = Math.min(1, planElapsed / PLAN_SEARCH_MS)
+  const backU = planElapsed <= PLAN_SEARCH_MS
+    ? 0
+    : Math.min(1, (planElapsed - PLAN_SEARCH_MS) / PLAN_BACK_MS)
+  const smoothU = planElapsed <= PLAN_SEARCH_MS + PLAN_BACK_MS
+    ? 0
+    : Math.min(1, (planElapsed - PLAN_SEARCH_MS - PLAN_BACK_MS) / PLAN_SMOOTH_MS)
+  const phase = planElapsed < PLAN_SEARCH_MS
+    ? 'search'
+    : planElapsed < PLAN_SEARCH_MS + PLAN_BACK_MS
+      ? 'backtrace'
+      : 'smooth'
+  if (phase === 'smooth' && !planSmoothShown) {
+    planSmoothShown = true
+    if (pathGroup) pathGroup.visible = true
+  }
+  planShow.update({ expand: searchU, back: backU, smooth: smoothU, pulse: planElapsed / 1000 })
+  const now = performance.now()
+  if (now - planLastUi > 60 || planElapsed >= PLAN_TOTAL_MS) {
+    planLastUi = now
+    planning.phase = phase
+    planning.progress = Math.min(1, planElapsed / PLAN_TOTAL_MS)
+    planning.expanded = Math.round((phase === 'search' ? searchU : 1) * planning.total)
+  }
+  if (planElapsed >= PLAN_TOTAL_MS) finishPlanning()
+}
+
+function finishPlanning() {
+  if (!planning.active) return
+  planning.active = false
+  if (planShow) {
+    planShow.dispose()
+    planShow = null
+  }
+  planElapsed = 0
+  planSmoothShown = false
+  markShadowsDirty()
+  if (canReplay.value) {
+    startReplay({ preserveSaved: true })
+  } else {
+    restorePlanningStatic()
+  }
+}
+
+function skipPlanning() {
+  if (planning.active) finishPlanning()
+}
+
+function startReplay({ t = 0, playing = true, view = null, preserveSaved = false } = {}) {
   if (!canReplay.value) return
   if (replay.active) stopReplay()
   playbackModel = buildPlayback(data.value)
@@ -1493,8 +1746,10 @@ function startReplay({ t = 0, playing = true, view = null } = {}) {
   replay.auto = !view && !REDUCED_MOTION
   replay.view = view || (replay.auto ? (cueAt(replayCues, startT)?.view ?? 'chase') : 'chase')
   replay.playing = playing && startT < replay.duration - 0.01
-  savedViewMode = viewMode.value
-  savedCamera = { pos: camera.position.clone(), target: controls.target.clone() }
+  if (!preserveSaved) {
+    savedViewMode = viewMode.value
+    savedCamera = { pos: camera.position.clone(), target: controls.target.clone() }
+  }
   if (pickMode.value) pickMode.value = null
   if (pathRevealTimer) {
     clearTimeout(pathRevealTimer)
@@ -1513,6 +1768,7 @@ function startReplay({ t = 0, playing = true, view = null } = {}) {
   replaySnapCam = true
   replayLastUi = 0
   applyReplayFrame(0, true, true)
+  markShadowsDirty()
 }
 
 function stopReplay() {
@@ -1535,6 +1791,7 @@ function stopReplay() {
   viewMode.value = savedViewMode || 'global'
   playSample.value = null
   replayBirds.value = []
+  markShadowsDirty()
 }
 
 function toggleReplayPlay() {
@@ -1550,6 +1807,7 @@ function toggleReplayPlay() {
       const cue = cueAt(replayCues, 0)
       if (cue) replay.view = cue.view
     }
+    markShadowsDirty()
   }
   replay.playing = true
 }
@@ -1564,6 +1822,7 @@ function seekReplay(t) {
     if (cue) replay.view = cue.view
   }
   applyReplayFrame(0, true, true)
+  markShadowsDirty()
 }
 
 function onReplayScrub(ev) {
@@ -1611,6 +1870,7 @@ function renderResult(json) {
   buildSearch(json.search)
   buildDirect()
   if (rockProto) scatterRocks()
+  markShadowsDirty()
 
   // reveal the final path after the search animation (unless replay took over)
   if (pathGroup) {
@@ -1698,6 +1958,7 @@ function restoreLast() {
 async function runPlan() {
   loading.value = true
   error.value = ''
+  if (planning.active) cancelPlanning()
   if (replay.active) stopReplay()
   try {
     const payload = {
@@ -1738,13 +1999,15 @@ async function runPlan() {
     pushHistory(json, params, json.start, json.goal)
     saveLast(json)
 
-    // Demo flow: after a complete mission, fly the replay automatically.
-    // ?replay=0 keeps the static console; ?t=..&play=0 freezes a frame.
-    if (canReplay.value && AUTO_REPLAY) {
+    // Demo flow: search-process animation -> flight replay.
+    // ?planning=0 skips the planning stage; ?replay=0 keeps the static console;
+    // ?t=..&play=0 freezes a replay frame and skips the planning stage.
+    if (AUTO_REPLAY) {
       if (INITIAL_REPLAY_T !== null) {
         startReplay({ t: INITIAL_REPLAY_T, playing: INITIAL_REPLAY_PLAY, view: INITIAL_REPLAY_VIEW })
       } else if (!REDUCED_MOTION) {
-        startReplay({ playing: INITIAL_REPLAY_PLAY, view: INITIAL_REPLAY_VIEW })
+        if (shouldShowPlanning()) beginPlanningShowcase()
+        else if (canReplay.value) startReplay({ playing: INITIAL_REPLAY_PLAY, view: INITIAL_REPLAY_VIEW })
       }
     }
   } catch (e) {
@@ -1795,7 +2058,7 @@ onMounted(() => {
   initScene()
   loadHistory()
   const qp = new URLSearchParams(location.search)
-  const hasOverride = ['preset', 'seed', 'trees', 'buildings', 'birds', 'safety', 'agl', 'planner', 'wind', 'windDir', 'battery', 'perception', 'nfzOn', 'replay', 't', 'play', 'rview']
+  const hasOverride = ['preset', 'seed', 'trees', 'buildings', 'birds', 'safety', 'agl', 'planner', 'wind', 'windDir', 'battery', 'perception', 'nfzOn', 'replay', 'planning', 't', 'play', 'rview']
     .some((k) => qp.has(k))
   if (hasOverride) {
     if (qp.get('preset')) loadPreset(qp.get('preset'))
@@ -1807,6 +2070,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (planning.active) cancelPlanning()
+  if (replay.active) stopReplay()
   cancelAnimationFrame(animId)
   if (searchAnim) clearTimeout(searchAnim)
   if (pathRevealTimer) clearTimeout(pathRevealTimer)
@@ -1826,13 +2091,13 @@ onBeforeUnmount(() => {
   height: calc(100vh - 104px);
   min-height: 560px;
 }
-.console.replay-on {
+.console.focus-on {
   grid-template-columns: 1fr;
   grid-template-rows: 1fr;
 }
-.console.replay-on .panel,
-.console.replay-on .foot { display: none; }
-.console.replay-on .stage { grid-column: 1; grid-row: 1; }
+.console.focus-on .panel,
+.console.focus-on .foot { display: none; }
+.console.focus-on .stage { grid-column: 1; grid-row: 1; }
 .panel {
   background: #0d141c;
   border: 1px solid #1e2d3a;
@@ -2105,6 +2370,32 @@ select {
 .hist-main b.bad { color: #ff8a7a; }
 .hist-meta { flex: 1; font-size: 10px; color: #6f8797; }
 .legend { gap: 14px; }
+
+/* ---- planning process --------------------------------------------------- */
+.planning-hud {
+  position: absolute; top: 14px; left: 14px; z-index: 16;
+  min-width: 330px; max-width: min(560px, calc(100% - 110px));
+  background: rgba(8, 16, 23, 0.84);
+  border: 1px solid rgba(255, 209, 102, 0.32);
+  border-radius: 10px; padding: 9px 12px 8px;
+  backdrop-filter: blur(7px);
+}
+.planning-top { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #b9cad6; }
+.planning-top b { font-size: 13px; color: #eafffb; font-weight: 600; }
+.plan-steps { display: flex; align-items: center; gap: 5px; margin-left: 4px; font-size: 11px; color: #6f8797; white-space: nowrap; }
+.plan-steps span.active { color: #ffd166; font-weight: 600; }
+.plan-steps span.done { color: #3ddc97; }
+.plan-steps i { font-style: normal; color: #3d5565; }
+.plan-bar { height: 4px; margin-top: 8px; background: #13212c; border-radius: 2px; overflow: hidden; }
+.plan-bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #38e2d0, #ffd166); transition: width 0.12s linear; }
+.plan-meta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 6px; font-size: 10px; color: #8fa8b8; font-variant-numeric: tabular-nums; }
+.plan-skip {
+  position: absolute; top: 14px; right: 14px; z-index: 17;
+  background: rgba(8, 16, 23, 0.84); border: 1px solid #2b4456; color: #b9cad6;
+  border-radius: 8px; padding: 6px 12px; font-size: 11px; cursor: pointer;
+  backdrop-filter: blur(7px);
+}
+.plan-skip:hover { border-color: #ffd166; color: #ffd166; }
 
 /* ---- replay demo -------------------------------------------------------- */
 .replay-hud {

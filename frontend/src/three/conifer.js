@@ -194,6 +194,7 @@ export function buildConiferForest(trees, assets) {
       new THREE.MeshLambertMaterial({
         map: tex,
         alphaTest: 0.36,
+        alphaToCoverage: true,
         transparent: false,
         side: THREE.DoubleSide,
       }),

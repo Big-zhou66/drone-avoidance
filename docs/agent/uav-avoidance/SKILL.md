@@ -1,4 +1,4 @@
----
+﻿---
 name: uav-avoidance
 description: 低空无人机智能避障路径规划决策系统（山区环境仿真）——毕设项目专属约定：三层架构、模块接口、指标口径、实验矩阵、开发流程与已知坑。当任务涉及本项目的算法、场景、实验或前端时使用。
 ---
@@ -54,7 +54,7 @@ description: 低空无人机智能避障路径规划决策系统（山区环境�
 | 结果标签 | `outcome_label`（任务成功/中止任务并返航/悬停等待/任务失败）、`action_label`（继续执行/返航保护/悬停等待/中止任务） |
 | 感知失败原因 | 重规划起点被封堵或 max replans 时，会写明感知半径、每次滚动距离、所需探测距离（最大障碍半径+安全阈值+规划余量） |
 | 失败指标 | 无解时 path/time/energy/clearance/collision/smoothness 等全部 `null`（前端显示 —），`dynamic=null`，`bird_count` 保留；decision 段为 `[0,0,"RETURN","no safe plan"]` |
-| 3D 搜索采样 | `Plan3DResult.search_sample` ≤600；`result["search"]={"mode":"3d","order":[[x,y,z]…]}`（2.5D 仍为 `[x,z]` 格式） |
+| 3D 搜索采样 | `Plan3DResult.search_sample` ≤600；`result["search"]={"mode":"3d","order":[[x,y,z]…],"trace":[[x,y,z,px,py,pz]…],"expanded","open_peak"}`；2.5D `order` 仍为 `[x,z]` 格式、`trace` 为转 3D 后的 ≤800 点；`PlanResult.trace` 记世界 x/z 父节点 |
 | 感知采样 | 每次滚动重规划拼接 `search_sample`，取 ≤600 采样 |
 | 决策段 | `decision.summary().segments` 为 4 元组 `(t0,t1,行为,reason)`；行为 CRUISE/DETOUR/CLIMB/HOVER/RETURN；reason 英文（前端映射中文） |
 
@@ -93,7 +93,7 @@ description: 低空无人机智能避障路径规划决策系统（山区环境�
 - **不变量测试**：无碰撞、路径连续、至少一个到达点
 - **固定种子回归**：≥50 次统计，记录 mean/p99
 - **每次改动后**：跑 `pytest`/unittest + benchmark，对比变化
-- **前端回放**：`npm --prefix frontend run test:playback`（纯函数 7 项）；改 `ConsoleView` 回放要跑 CDP 交互 smoke（播放推进/自动切视角/暂停/拖动/手动接管/退出/自动进入/刷新不自动播/失败不回放），并用 `?t=..&play=0` 重拍固定帧
+- **前端回放**：`npm --prefix frontend run test:playback`（纯函数 7 项）；改 `ConsoleView` 回放要跑 CDP 交互 smoke（播放推进/自动切视角/暂停/拖动/手动接管/退出/自动进入/刷新不自动播/失败不回放），并用 `?t=..&play=0` 重拍固定帧；v4.5 起另跑规划阶段 smoke（HUD/阶段顺序/自动衔接/跳过/`?planning=0`），规划阶段固定帧要趁运行中用 CDP 截图或临时冻结，`?t=` 会跳过规划
 - **提交**：小步 commit + 里程碑 tag（git 已初始化，`v0.1-m1`）
 
 ## 已知坑（踩过的）
@@ -117,9 +117,14 @@ description: 低空无人机智能避障路径规划决策系统（山区环境�
 17. **界面不要靠解释性文案**：阈值/单位/电量口径写进标签或数值；没有数据的区段不渲染；剖面图的“最小净空”其实是离地高度（AGL），不能和三维净空混用——已改为“离地高度”
 18. **决策分段必须用真实时间**：`assess_path` 曾按 0.8 s/点估算，分段能到 190 s 而任务只有 121.78 s；现 `simulator` 传入 `times=[p[3] for p in timed]`，分段终点与 `flight_time` 对齐。改决策采样时必须同步维护 `times`
 19. **回放镜头方向**：3D chase 必须用 heading 做“后上方跟随”（`-heading*behind + side`），不要放在无人机前方回头拍，否则背景常被山体/树挡住；AGL < 24 m 时抬升拉远；近景只画最近 3 s 尾迹，整段轨迹（含起降竖段）投影会变成大三角
-20. **悬停与飞鸟动画**：回放中鸟按 `spawn_t + v·t` 动画（`birdsAt`），3D 近景把鸟缩到 0.7 并隐藏大标签；`hover_log` 区间 HUD 必须优先显示“悬停”（静态 `decision.segments` 未必覆盖鸟悬停）；悬停阶段自动导演切俯视（看无人机 vs 鸟）。注意 `decision.segments` 的 HOVER 也可能是低净空“建议悬停”而实际仍在飞（真实悬停记录在 `hover_log`）；回放 HUD 对没有 `hover_log` 的 HOVER 段显示“绕行”
+20. **悬停与飞鸟动画**：回放中鸟按 `spawn_t + v·t` 动画（`birdsAt`），3D 近景把可扇翼鸟缩到 0.86 并隐藏大标签；`hover_log` 区间 HUD 必须优先显示“悬停”（静态 `decision.segments` 未必覆盖鸟悬停）；悬停阶段自动导演切俯视（看无人机 vs 鸟）。注意 `decision.segments` 的 HOVER 也可能是低净空“建议悬停”而实际仍在飞（真实悬停记录在 `hover_log`）；回放 HUD 对没有 `hover_log` 的 HOVER 段显示“绕行”
 21. **回放回归/URL**：`?replay=0` 静态、`?t=22&play=0` 冻结、`?rview=chase|top|profile` 手动、`?view=top` 单独仍保持旧静态俯视；刷新恢复历史、失败态（如 `?battery=20`）不得自动回放，也没有回放按钮；回放中 `data-replay-state/view/auto` 可机读；CDP smoke 11+6+1 项已验证
-22. **树不要用稀疏全树卡片**：旧版 3 张交叉全树贴图近景像草；现由 `frontend/src/three/conifer.js` 用 4 变体实例化 3D 针叶树：树干（锥形圆柱 + `bark.png`）+ 14–16 层枝盘 + 每枝 2–3 张 V 形针叶枝卡 + 深色实体内芯；叶卡必须 `alphaTest` + `customDepthMaterial` 才能让阴影保留叶形；260 棵树约 9 个 InstancedMesh draw call，1600×1000 headless GPU 回放约 57 fps。纹理 `bough_a/b/c.png` 由 `scripts/make_tree_assets.py` 生成；调冠形用 `SHAPES`（width/taper/tiers），调树色用实例 tint 与脚本 `GREENS`；加载失败回退低模锥树。`tree_cards` 旧素材与相关探索脚本已删
+22. **树不要用稀疏全树卡片**：旧版 3 张交叉全树贴图近景像草；现由 `frontend/src/three/conifer.js` 用 4 变体实例化 3D 针叶树：树干（锥形圆柱 + `bark.png`）+ 14–16 层枝盘 + 每枝 2–3 张 V 形针叶枝卡 + 深色实体内芯；叶卡必须 `alphaTest` + `customDepthMaterial` 才能让阴影保留叶形，v4.5 另加 `alphaToCoverage`；260 棵树约 9 个 InstancedMesh draw call。v4.4 纹理 512×256、1× 渲染约 57 fps；v4.5 纹理提到 1024×512（树皮 512×1024）、1.5× 内部分辨率 + 2048 缓存阴影后回放约 35–45 fps（冻结近景约 40，波动 30–60）。调冠形用 `SHAPES`（width/taper/tiers），调树色用实例 tint 与脚本 `GREENS`；加载失败回退低模锥树。`tree_cards` 旧素材与相关探索脚本已删
+23. **规划过程阶段（v4.5）**：默认 `/console` 规划成功（`plan.success` 且 `search.order/trace` 存在）后先播 `search(5.2s) → backtrace(1.5s) → smooth(1.0s)`；`outcome=COMPLETE` 再自动进回放，`HOVER/RETURN`（如 2.5D 对照、低电量返航）则调 `restorePlanningStatic()` 回静态结果与失败/悬停面板（`?replay=0` 完全不播规划）。规划阶段隐藏面板但 `data-replay-state` 仍为 `idle`，机读阶段看 `data-plan-state=search|backtrace|smooth|idle`；`?planning=0` 跳过规划直接回放；`?t=`、`?rview=`、`?replay=0`、`prefers-reduced-motion` 也跳过规划；`?planning=0` 必须进 `hasOverride` 才会强制刷新计算。规划阶段用**墙钟毫秒**计时（`performance.now() - planStartedAt`），别再混用秒/毫秒把 7.7 s 拖成几小时；开始规划时保存 `savedCamera/savedViewMode`，结束时 `startReplay({preserveSaved:true})`，退出回放才能回到规划前视角；跳过/取消必须 dispose `planShow` 并恢复 `controls.enabled`。CDP 验证：`plan_smoke.mjs` 13 项（HUD/阶段/自动衔接/跳过/`?planning=0`）、`plan_25d_smoke.mjs` 6 项（2.5D HUD/平滑后静态 HOVER/低电量规划后失败面板），自动回放 6、交互 11、结束重播 1 项仍过；冻结帧图用 `?t=8&play=0` 等会自动跳过规划，拍规划图要用真实时间 CDP 截图（`plan_shots.mjs`；2.5D 图用 `?planner=2.5d&trees=60`）。注意 `replay_auto_smoke` 的失败用例 `?battery=20` 在 5 s 时仍在规划中（`leftDisplay=none`），该检查只看 `state/bar/replayBtn` 因此仍通过，不代表失败页立即出现
+24. **画质与性能权衡（v4.5）**：`renderer.setPixelRatio(max(dpr,1.5))`（1600×1000 → 2400×1500）是清晰度提升的主要来源；阴影用 `PCFShadowMap` + 2048（Three r187 已移除 `PCFSoftShadowMap`，写它会告警并回退），地形渲染网格 1.5×（299²，`seg` 必须 `Math.round`，否则 typed array 长度错位）。**阴影必须缓存**：太阳/阴影相机固定，`shadowMap.autoUpdate=false`，只在 `renderResult`/树与石重建/`startReplay`/`stopReplay`/seek 时 `markShadowsDirty()`，回放播放中约 11 Hz 刷新动态阴影；不缓存时 1.5× 渲染 + 高模地形只有约 25–30 fps，缓存后 35–45 fps（多次测量 30–60 波动）；若把 `needsUpdate` 每帧置真或忘记在异步树/石重建后置脏，阴影会缺失或帧率骤降。HUD/迷你地图更新降到 15 Hz（`replayLastUi > 65`）可减少整页重渲染。`?t=` 冻结帧与自动回放 FPS 不可直接对比（相机位置/林木密度不同）；FPS 脚本对 `?t=…&play=0` 需确认目标 URL，`?t=120.5` 默认自动播才能测结束态
+25. **地形纹理方向与配色（v4.5）**：`terrainSurface.js` 用 `DataTexture(flipY=false)`，行 0 对应 `z=-extent`，UV 与高程网格一致；地形平均坡度约 1.49（几乎处处陡），**不能用 slope>0.5 判岩石**，否则整座山变灰褐；v4.5 按高程 + 大尺度噪声 + 极端坡度（slope>1.9）混合草甸/岩石，雪线约 0.79·hmax；bump 是 512² 重复纹理；若改 UV 或坡度，务必先用 `q_static`/`q_climb` 确认草甸没有被岩石吞没
+26. **建筑/飞鸟/NFZ 视觉包络（v4.5）**：`buildings.js` 三类建筑（屋/塔/仓）所有部件必须落在引擎碰撞圆柱 `(radius, height)` 内，屋顶/烟囱/信标不要超界；飞鸟组先按速度 yaw 对齐，方向线就只能是本地 +Z，否则会转两次；NFZ 墙用 CanvasTexture（半透明扫描带），重建前先 `nfzGroup.userData.wallTex.dispose()`；天空 `sky.js` 地平线以下用蓝灰雾色，因为 chase/俯拍镜头大多俯视、看到的是地平线以下背景，深灰会被误认为“画质差/阴天”
+27. **文档/烟测同步**：新增规划阶段后，`replay_auto_smoke` 等待 `state=playing` 的 25 s 超时仍够用（规划 7.7 s + 规划计算约 1 s）；`replay_end_smoke` 需用 `?t=120.5`（自动播放）而非 `play=0`；更新 README 时要同步本 SKILL 与 `.dsh/skills/uav-avoidance/SKILL.md`（两份保持同哈希），并把 `plan_smoke.mjs` 的全局 `seen` 阶段记录改成跨 `waitFor` 累积，否则会误报“阶段顺序”失败
 
 ## 现实层（v4，2026-12-21）
 
@@ -136,8 +141,9 @@ description: 低空无人机智能避障路径规划决策系统（山区环境�
 - **UI v4.2**：界面不承载解释性文案/说明段落；阈值（判定 5.5 m）、电量口径（初始可用电量）、感知下限（≥22 m）内嵌控件标签；固定运行栏；首屏 8 项指标；决策分段只显示中文行为 + 触发原因；无数据区段不渲染（无空标题）；失败指标 `—`；所有输入/滑块/NFZ 有 `aria-label`；3D 搜索采样、Home、NFZ、飞鸟编号；localStorage 恢复 + URL 场景参数；俯视显示后端三维净空、剖面显示离地高度（不混用）；2D 实验室标题/导航标明 2D 并提供返回控制台链接
 - **回放 Demo（v4.3）**：`frontend/src/replay/playback.js` 纯函数从 `timeline / decision.segments / dynamic.hover_log / birds` 推导 `buildPlayback / sampleAt / behaviorAt / phaseAt / buildCues / cueAt / birdsAt`（7 个 Node 测试）；成功后自动进入专注回放（失败/恢复不自动播），程序化四旋翼 + 起降/悬停/降落、飞鸟按 `spawn_t` 动画、后上方 chase + 3 s 尾迹、迷你俯视地图；自动导演：起飞 top → chase → 悬停 top → 中段 profile → 降落 chase（短段合并/悬停避让）；底部控制条播放/暂停、拖动、0.5×/1×/2×、自动/手动 3D·俯视·剖面、退出；回放中 `data-replay-state/view/auto` 可机读；`?replay=0`、`?t=&play=0`、`?rview=` 确定性参数；`?view=top` 保持旧静态
 - 待办：通信/GNSS 遮挡（可选）、更强的飞鸟运动预测（当前匀速 + 裕度）、真实返航航迹模拟（当前 RTH 仅为决策/展示标签）
-- **树木建模（v4.4）**：`src/three/conifer.js` 程序化 3D 针叶林替代稀疏全树卡片；4 变体（不同冠幅/锥度/层数）× 每棵随机 yaw/微倾/宽高/绿色 tint；260 棵 = 1 树干 + 4×2 变体/内芯 InstancedMesh；`scripts/make_tree_assets.py` 生成 bough_a/b/c 与 bark；叶卡 alphaTest + customDepthMaterial 阴影；实测 57 fps；截图 `replay_climb.png` / `replay_chase.png` / `replay_landing.png` 已更新
-- 回放后续：近景地形纹理、机体细节、关键事件慢放/暂停、视频导出、真实返航航迹；当前四旋翼与针叶树均为示意/风格化模型，近景枝片仍为 alpha 卡片，Demo 不做照片级渲染
+- **树木建模（v4.4）**：`src/three/conifer.js` 程序化 3D 针叶林替代稀疏全树卡片；4 变体（不同冠幅/锥度/层数）× 每棵随机 yaw/微倾/宽高/绿色 tint；260 棵 = 1 树干 + 4×2 变体/内芯 InstancedMesh；`scripts/make_tree_assets.py` 生成 bough_a/b/c 与 bark；叶卡 alphaTest + customDepthMaterial 阴影（v4.5 加 alphaToCoverage，纹理 1024×512 / 树皮 512×1024）；v4.4 实测 57 fps；截图 `replay_climb.png` / `replay_chase.png` / `replay_landing.png` 已更新
+- **规划过程 + 场景画质（v4.5）**：2.5D/HOVER/RETURN 只要规划成功且有 search 也播规划过程，结束后回静态；后端搜索树 `trace`（3D ≤600 / 2.5D ≤800 / 感知合并）+ `expanded/open_peak`；`src/three/planTrace.js` 做搜索树/扩展波/当前头/回溯线/平滑揭晓，HUD 阶段 `搜索→回溯→平滑→回放`，默认约 7.7 s 后自动进回放，可“跳过”，`?planning=0` 直进回放；`data-plan-state` 可机读。场景：`terrainSurface.js`（299² 网格 + 1024² 草/岩/雪反照率 + 512² bump）、`buildings.js`（木屋/石塔/谷仓 + 暖光窗 + 雪顶）、`birds.js`（扇翼鸟）、NFZ 全息筒 + 地面双环、散石 44 块、`sky.js` 全景天空；渲染 1.5× 内部分辨率 + 2048 PCF 缓存阴影 + alphaToCoverage，回放约 35–45 fps；新增 `planning_search/backtrace/smooth.png`、`planning_search_25d.png` 与更新 `console_check` 等实拍
+- 回放后续：真实 DEM/正射影像、机体细节、关键事件慢放/暂停、视频导出、真实返航航迹；当前四旋翼与针叶树/建筑均为程序化示意模型，近景枝片仍为 alpha 卡片，Demo 不做照片级渲染
 
 ## 当前阶段（2026-12）
 
@@ -146,7 +152,9 @@ description: 低空无人机智能避障路径规划决策系统（山区环境�
 - ✅ v4.3 回放 Demo：单时间轴 + 四旋翼飞行/悬停/降落动画 + 飞鸟动画 + 自动导播（俯视/剖面/3D 跟随）+ 迷你地图 + 播放控制 + URL 冻结帧；11+6+1 项 CDP smoke 与 7 项回放单测通过
 - ✅ v4.4 树木建模：程序化 3D 针叶树（4 变体实例化 + 针叶枝卡 + 树干/树皮 + 内芯）替代全树卡片；260 棵约 57 fps；旧 `tree_cards` 与旧探索脚本清理
 - ⚠️ M2 数据库/Celery 未接；M4 动态只做悬停；**RTH 仅决策/展示标签（未模拟真实返航航迹）**；M5 实验未接界面
-- ❌ 待补：通信/GNSS 遮挡、真实返航航迹、密度 +50% 实验、50 次蒙特卡洛界面、对比/消融
+- ✅ v4.5 规划过程 + 场景/画质：搜索树 trace 回放（搜索→回溯→平滑→回放，可跳过）、高山地表纹理、三类村落建筑、扇翼飞鸟、全息 NFZ、全景天空、1.5× 渲染 + 2048 缓存阴影 + alpha-to-coverage；后端 19 tests、回放 7 tests、规划/2.5D/自动/交互/结束 CDP smoke 13+6+6+11+1 通过
+- ⚠️ 规划过程为**采样回放**（600/800 点，扩展数按进度插值），非逐步真实耗时；2.5D 的 APF 逐帧力矢量尚未动画；建筑为贴合碰撞圆柱的视觉模型，不参与后端几何
+- ❌ 待补：通信/GNSS 遮挡、真实返航航迹、密度 +50% 实验、50 次蒙特卡洛界面、对比/消融、DEM/正射影像、草地/灌木实例与后处理
 - 🔬 YOLO 样例已跑通（真实鸟图 2 只，90–115 ms/帧），未接入系统
 
 ## 资源参考（对标实现）

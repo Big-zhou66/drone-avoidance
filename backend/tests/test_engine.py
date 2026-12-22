@@ -169,9 +169,21 @@ class TestReality(unittest.TestCase):
         self.assertTrue(r["plan"]["success"])
         self.assertEqual(r["search"]["mode"], "3d")
         self.assertTrue(len(r["search"]["order"]) > 0)
+        self.assertIn("trace", r["search"])
+        self.assertEqual(len(r["search"]["trace"]), len(r["search"]["order"]))
+        self.assertEqual(len(r["search"]["trace"][0]), 6)
+        self.assertGreater(r["search"]["expanded"], 0)
+        self.assertGreaterEqual(r["search"]["open_peak"], 1)
         self.assertEqual(r["outcome_label"], "任务成功")
         self.assertEqual(r["action_label"], "继续执行")
         self.assertIn("bird_count", r)
+
+    def test_25d_search_trace(self):
+        r = run_mission(seed=20261210, n_trees=85, n_birds=0, planner="2.5d")
+        self.assertEqual(r["search"]["mode"], "2.5d")
+        self.assertTrue(len(r["search"]["trace"]) > 0)
+        self.assertEqual(len(r["search"]["trace"][0]), 6)
+        self.assertGreater(r["search"]["expanded"], 0)
 
     def test_perception_failure_reason(self):
         r = run_mission(seed=20261210, n_birds=0, perception_range=10.0)

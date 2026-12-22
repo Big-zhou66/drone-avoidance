@@ -48,6 +48,8 @@ class Plan3DResult:
     success: bool = False
     reason: str = ""
     search_sample: list[tuple[float, float, float]] = field(default_factory=list)
+    # sampled search tree: [x, y, z, parent_x, parent_y, parent_z] per expanded cell
+    trace: list[tuple[float, float, float, float, float, float]] = field(default_factory=list)
 
     def summary(self) -> dict:
         return {
@@ -170,6 +172,7 @@ def astar3d(
     expanded = 0
     found = False
     visited: list[tuple[float, float, float]] = []
+    trace_all: list[tuple[float, float, float, float, float, float]] = []
 
     while open_q:
         f, i, k, j = heapq.heappop(open_q)
@@ -178,6 +181,12 @@ def astar3d(
         closed.add((i, k, j))
         expanded += 1
         visited.append((float(xs[i]), float(ys[k]), float(xs[j])))
+        par = parent.get((i, k, j))
+        if par is not None:
+            px, py, pz = float(xs[par[0]]), float(ys[par[1]]), float(xs[par[2]])
+        else:
+            px, py, pz = float(xs[i]), float(ys[k]), float(xs[j])
+        trace_all.append((float(xs[i]), float(ys[k]), float(xs[j]), px, py, pz))
 
         if (i, k, j) == (gi, gk, gj):
             found = True
@@ -213,12 +222,13 @@ def astar3d(
     elapsed = (time.perf_counter() - t0) * 1000.0
     stride = max(1, len(visited) // 600)
     search_sample = visited[::stride][:600]
+    trace = trace_all[::stride][:600]
 
     if not found:
         return Plan3DResult(
             expanded=expanded, open_peak=open_peak,
             elapsed_ms=elapsed, success=False, reason="unreachable",
-            search_sample=search_sample,
+            search_sample=search_sample, trace=trace,
         )
 
     cells = [(gi, gk, gj)]
@@ -239,4 +249,5 @@ def astar3d(
         success=True,
         reason="ok",
         search_sample=search_sample,
+        trace=trace,
     )

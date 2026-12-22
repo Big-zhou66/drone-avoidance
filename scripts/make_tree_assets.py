@@ -26,7 +26,11 @@ OUT = os.path.join(ROOT, "frontend", "public", "models", "tree_foliage")
 os.makedirs(OUT, exist_ok=True)
 
 SS = 2
-W, H = 512 * SS, 256 * SS
+OUT_W, OUT_H = 1024, 512
+W, H = OUT_W * SS, OUT_H * SS
+# a scale factor relative to the original 512x256 card so stroke widths keep
+# the same visual weight at the higher texture resolution
+K = H / 512.0
 
 # main, mid, light, highlight, warm tip
 GREENS = [
@@ -105,7 +109,7 @@ def needles_along(draw, pts, rng, base_len, density=2.0, bias=2, spread=78, droo
                     x2 = x1 + math.cos(ang2 + droop * side) * ln * 0.35
                     y2 = y1 + math.sin(ang2 + droop * side) * ln * 0.35
                     col = pick_green(rng, local_bias)
-                    draw.line([(px, py), (x1, y1), (x2, y2)], fill=col + (245,), width=max(1, int(SS * rng.uniform(0.8, 1.6))), joint="curve")
+                    draw.line([(px, py), (x1, y1), (x2, y2)], fill=col + (245,), width=max(1, int(SS * K * rng.uniform(0.8, 1.6))), joint="curve")
                     acc += 1
     return acc
 
@@ -124,7 +128,7 @@ def make_bough(seed: int, name: str, droop: float = 0.25, density: float = 1.0, 
         bend=H * 0.06,
         n=26,
     )
-    draw_twig_stem(draw, main, 7 * SS, 1.2 * SS, (62, 48, 34))
+    draw_twig_stem(draw, main, 7 * SS * K, 1.2 * SS * K, (62, 48, 34))
 
     # Side twigs: increasingly shorter toward the tip, sweeping outward and back.
     n_side = 17
@@ -146,7 +150,7 @@ def make_bough(seed: int, name: str, droop: float = 0.25, density: float = 1.0, 
             # keep inside the card
             ty = max(H * 0.06, min(H * 0.94, ty))
             tw = curve_points((px, py), (tx, ty), bend=-H * 0.10 * side * env, n=10)
-            draw_twig_stem(draw, tw, 4.2 * SS, 1.0 * SS, (66, 56, 38))
+            draw_twig_stem(draw, tw, 4.2 * SS * K, 1.0 * SS * K, (66, 56, 38))
             needles_along(draw, tw, rng, base_len=H * 0.17 * (0.8 + 0.3 * env), density=density * 2.2, bias=2, spread=82)
             # secondary twigs
             for k in range(3 + int(3 * env)):
@@ -159,7 +163,7 @@ def make_bough(seed: int, name: str, droop: float = 0.25, density: float = 1.0, 
                 ex = max(W * 0.02, min(W * 0.98, sx + math.cos(a3) * l2))
                 ey = max(H * 0.05, min(H * 0.95, sy + math.sin(a3) * l2))
                 tw2 = curve_points((sx, sy), (ex, ey), bend=H * 0.04 * rng.choice((-1, 1)), n=6)
-                draw_twig_stem(draw, tw2, 2.4 * SS, 0.8 * SS, (70, 60, 40))
+                draw_twig_stem(draw, tw2, 2.4 * SS * K, 0.8 * SS * K, (70, 60, 40))
                 needles_along(draw, tw2, rng, base_len=H * 0.16, density=density * 2.4, bias=2.4, spread=86)
 
     # Needles directly on the main axis (keeps the stem hidden and adds body)
@@ -173,20 +177,20 @@ def make_bough(seed: int, name: str, droop: float = 0.25, density: float = 1.0, 
             ln = H * rng.uniform(0.10, 0.20)
             ex, ey = tx + math.cos(a) * ln, ty + math.sin(a) * ln
             tw = curve_points((tx, ty), (ex, ey), bend=H * 0.02 * side, n=5)
-            draw_twig_stem(draw, tw, 2.0 * SS, 0.7 * SS, (70, 60, 40))
+            draw_twig_stem(draw, tw, 2.0 * SS * K, 0.7 * SS * K, (70, 60, 40))
             needles_along(draw, tw, rng, base_len=H * 0.14, density=density * 2.2, bias=3.0, spread=86)
 
     # draw the main stem once more above the needles so the branch structure stays readable
-    draw_twig_stem(draw, main, 3.0 * SS, 0.7 * SS, (78, 58, 38))
+    draw_twig_stem(draw, main, 3.0 * SS * K, 0.7 * SS * K, (78, 58, 38))
 
     # subtle soft blur at 2x for anti-aliasing, then downsample
-    canvas = canvas.filter(ImageFilter.GaussianBlur(0.6))
-    out = canvas.resize((W // SS, H // SS), Image.LANCZOS)
+    canvas = canvas.filter(ImageFilter.GaussianBlur(0.8 * K))
+    out = canvas.resize((OUT_W, OUT_H), Image.LANCZOS)
 
     # Shape alpha at the left edge so cards tuck cleanly into the trunk
     px = out.load()
-    for x in range(16):
-        f = x / 16.0
+    for x in range(int(16 * K)):
+        f = x / (16.0 * K)
         for y in range(out.height):
             r, g, b, a = px[x, y]
             if a:
@@ -197,25 +201,35 @@ def make_bough(seed: int, name: str, droop: float = 0.25, density: float = 1.0, 
 
 def make_bark():
     rng = random.Random(77)
-    bw, bh = 128, 512
-    img = Image.new("RGBA", (bw * 2, bh * 2), (86, 63, 42, 255))
+    bw, bh = 512, 1024
+    W2, H2 = bw * 2, bh * 2
+    img = Image.new("RGBA", (W2, H2), (84, 62, 42, 255))
     draw = ImageDraw.Draw(img, "RGBA")
-    # vertical bark ridges, a little wavy
-    for i in range(46):
-        x = rng.uniform(0, bw * 2)
-        col = rng.choice([(58, 42, 28), (68, 49, 32), (100, 74, 48), (112, 85, 55), (46, 35, 25)])
-        w = rng.uniform(2, 10)
+    # vertical bark ridges, a little wavy; denser + finer for the 512x1024 map
+    for i in range(150):
+        x = rng.uniform(0, W2)
+        col = rng.choice([(52, 37, 25), (64, 46, 30), (96, 70, 45), (112, 84, 54), (42, 32, 22), (128, 96, 62)])
+        w = rng.uniform(10, 46)
         pts = []
-        for k in range(0, bh * 2 + 24, 24):
-            pts.append((x + rng.uniform(-8, 8), k))
+        for k in range(0, H2 + 60, 42):
+            pts.append((x + rng.uniform(-18, 18), k))
         draw.line(pts, fill=col + (255,), width=int(w))
-    for i in range(28):
-        x = rng.uniform(0, bw * 2)
-        y = rng.uniform(0, bh * 2)
-        draw.ellipse([x, y, x + rng.uniform(4, 14), y + rng.uniform(8, 26)], fill=(40, 30, 22, 180))
-    img = img.filter(ImageFilter.GaussianBlur(1.0)).resize((bw, bh), Image.LANCZOS)
+    # knots and dark cracks
+    for i in range(90):
+        x = rng.uniform(0, W2)
+        y = rng.uniform(0, H2)
+        w = rng.uniform(16, 58)
+        h = rng.uniform(26, 96)
+        draw.ellipse([x, y, x + w, y + h], fill=(38, 28, 20, 165))
+    # a little green moss/lichens on one side
+    for i in range(140):
+        x = rng.uniform(0, W2)
+        y = rng.uniform(0, H2)
+        r = rng.uniform(6, 26)
+        draw.ellipse([x, y, x + r, y + r * 1.6], fill=(64, 84, 48, rng.randint(35, 95)))
+    img = img.filter(ImageFilter.GaussianBlur(2.2)).resize((bw, bh), Image.LANCZOS)
     img.save(os.path.join(OUT, "bark.png"))
-    print("saved bark.png")
+    print("saved bark.png", img.size)
 
 
 if __name__ == "__main__":
