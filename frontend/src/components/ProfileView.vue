@@ -73,7 +73,7 @@ function draw() {
   const ctx = canvas.getContext('2d')
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.clearRect(0, 0, w, h)
-  ctx.fillStyle = '#081017'
+  ctx.fillStyle = '#f8fbfd'
   ctx.fillRect(0, 0, w, h)
 
   const s = series.value
@@ -91,7 +91,7 @@ function draw() {
   const Y = (y) => padT + ph - (y / maxY) * ph
 
   // grid
-  ctx.strokeStyle = '#16232f'
+  ctx.strokeStyle = '#e2ebf1'
   ctx.lineWidth = 1
   for (let k = 0; k <= 4; k++) {
     const yv = (maxY * k) / 4
@@ -100,7 +100,7 @@ function draw() {
     ctx.moveTo(padL, y)
     ctx.lineTo(padL + pw, y)
     ctx.stroke()
-    ctx.fillStyle = '#5f7686'
+    ctx.fillStyle = '#6d8291'
     ctx.font = '11px Microsoft YaHei'
     ctx.fillText(`${yv.toFixed(0)} m`, 6, y + 4)
   }
@@ -116,7 +116,7 @@ function draw() {
   ctx.lineTo(X(total), Y(0))
   ctx.lineTo(X(0), Y(0))
   ctx.closePath()
-  ctx.fillStyle = '#26382b'
+  ctx.fillStyle = '#d7e6d2'
   ctx.fill()
 
   // terrain line
@@ -127,7 +127,7 @@ function draw() {
     if (i === 0) ctx.moveTo(x, y)
     else ctx.lineTo(x, y)
   })
-  ctx.strokeStyle = '#4f6b52'
+  ctx.strokeStyle = '#7da57f'
   ctx.lineWidth = 1.5
   ctx.stroke()
 
@@ -143,7 +143,7 @@ function draw() {
     ctx.lineTo(X(s[i].d), Y(s[i].ground))
   }
   ctx.closePath()
-  ctx.fillStyle = 'rgba(56, 226, 208, 0.16)'
+  ctx.fillStyle = 'rgba(11, 155, 147, 0.14)'
   ctx.fill()
 
   // flight line
@@ -154,7 +154,7 @@ function draw() {
     if (i === 0) ctx.moveTo(x, y)
     else ctx.lineTo(x, y)
   })
-  ctx.strokeStyle = '#38e2d0'
+  ctx.strokeStyle = '#0b9b93'
   ctx.lineWidth = 2.2
   ctx.stroke()
 
@@ -175,7 +175,7 @@ function draw() {
     const cy = Y(cur.y)
     ctx.save()
     ctx.setLineDash([4, 4])
-    ctx.strokeStyle = 'rgba(234, 255, 251, 0.55)'
+    ctx.strokeStyle = 'rgba(20, 60, 80, 0.42)'
     ctx.lineWidth = 1
     ctx.beginPath()
     ctx.moveTo(cx, padT)
@@ -184,19 +184,19 @@ function draw() {
     ctx.restore()
     ctx.beginPath()
     ctx.arc(cx, cy, 6, 0, Math.PI * 2)
-    ctx.fillStyle = '#eafffb'
+    ctx.fillStyle = '#ffffff'
     ctx.fill()
-    ctx.strokeStyle = '#04221f'
-    ctx.lineWidth = 1.5
+    ctx.strokeStyle = '#0a5f5a'
+    ctx.lineWidth = 1.6
     ctx.stroke()
     ctx.beginPath()
     ctx.arc(cx, cy, 2.6, 0, Math.PI * 2)
-    ctx.fillStyle = '#38e2d0'
+    ctx.fillStyle = '#0b9b93'
     ctx.fill()
   }
 
   // axis labels
-  ctx.fillStyle = '#5f7686'
+  ctx.fillStyle = '#6d8291'
   ctx.font = '11px Microsoft YaHei'
   ctx.fillText('0', padL - 4, padT + ph + 18)
   ctx.fillText(`${total.toFixed(0)} m`, padL + pw - 32, padT + ph + 18)
@@ -218,7 +218,9 @@ onBeforeUnmount(() => observer?.disconnect())
 canvas { display: block; }
 .cap {
   position: absolute; left: 14px; bottom: 12px;
-  font-size: 12px; color: #3ddc97;
-  background: rgba(8, 16, 23, 0.8); padding: 5px 10px; border-radius: 6px;
+  font-size: 12px; color: #0a7a58;
+  background: rgba(255, 255, 255, 0.92); border: 1px solid #d8e4eb;
+  padding: 5px 10px; border-radius: 7px;
+  box-shadow: 0 4px 12px rgba(20, 45, 65, 0.08);
 }
 </style>

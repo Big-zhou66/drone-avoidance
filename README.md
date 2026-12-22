@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-**M1 · 算法核心 + 现实约束层（v4.5）** — `backend/app/engine/` 已可用：地形 / 障碍 / A* / APF / 决策 / 指标 / 动力学 / 电池 / 风场 / 起降 / 禁飞区 / 感知受限 / 失效保护，单元测试 19 项通过；控制台三视图、2D A* 实验室、飞行回放 Demo、v4.4 程序化 3D 针叶林与 v4.5「搜索 → 回溯 → 平滑 → 回放」算法过程演示已上线。
+**M1 · 算法核心 + 现实约束层（v4.6）** — `backend/app/engine/` 已可用：地形 / 障碍 / A* / APF / 决策 / 指标 / 动力学 / 电池 / 风场 / 起降 / 禁飞区 / 感知受限 / 失效保护，单元测试 19 项通过；控制台三视图、2D A* 实验室、飞行回放 Demo、v4.4 程序化 3D 针叶林、v4.5「搜索 → 回溯 → 平滑 → 回放」算法过程演示与 v4.6 全站明亮主题已上线。
 
 ## 目录结构
 
@@ -106,7 +106,7 @@ npm run test:playback
 - **失败原因**：API 返回 `failure_code`（BATTERY / WIND / DYNAMIC / CLEARANCE / DYNAMICS / NO_SOLUTION / PERCEPTION）与带具体数值的中文 `failure_reason`；控制台指标区顶部以红色横幅显示
 - **指标**：`feasible = success ∧ dynamic_ok ∧ battery_ok ∧ ¬wind_infeasible`；另报能耗、电量、最大空速、最大侧向加速度、风场、机体净空
 
-## 界面结构（v4.2）
+## 界面结构（v4.2，v4.6 明亮主题）
 
 - **左侧控制**：场景预设、随机种子、规划器、树木数、安全距离、基准风速、风向、初始可用电量、感知半径、巡航高度；「运行规划 / 恢复默认」固定在底部。
 - **数值口径内嵌**：阈值（如“安全距离（判定 5.5 m）”）、能力下限（“感知半径（≥22 m）”）和电量含义（“初始可用电量”）写在控件标签里，不依赖说明段落。
@@ -159,8 +159,17 @@ npm run test:playback
 - **天空与光照**：`src/three/sky.js` 生成 1024×512 全景天空（天顶深蓝、地平线亮蓝、受光云层、太阳光晕），并补上地平线以下的蓝灰远景雾色（俯拍镜头看到的是这一带）；雾色与地平线协调；`ACESFilmic` 曝光 1.06；阴影改用 `PCFShadowMap` + 2048 贴图（避免 r187 已移除的 `PCFSoftShadowMap` 警告）。
 - **清晰度**：渲染内部分辨率下限从 1× 提到 **1.5×**（最高 2.4×），即 1600×1000 窗口按 2400×1500 渲染再降采样，显著改善针叶、阴影和细线边缘；仍保持 WebGL MSAA；枝卡 1024×512、树皮 512×1024、各向异性 8×、alpha-to-coverage。
 - **性能**：太阳与阴影相机固定，因此开启**阴影贴图缓存**（`shadowMap.autoUpdate=false`）：只在场景重建（含纹理异步加载后的树/石重建）与回放播放中约 11 Hz 刷新无人机/飞鸟动态阴影，静态/暂停帧复用缓存；这是把回放从约 25–30 fps 提到 35–45 fps 的关键。HUD/迷你地图更新降到 15 Hz，减少整页重渲染；1600×1000 headless GPU 下自动回放约 35–40 fps、冻结近景约 40 fps（多次测量在 30–60 fps 波动，随镜头林木密度与 GPU 状态变化）。若需更高帧率可降低 `renderScale`、阴影贴图或 `trees` 数量。
-- **实拍**：`planning_*.png`、`console_check.png`、`console_fail_check.png`、`console_perception_ok/fail.png`、`console_tall_check.png`、`replay_climb.png`、`replay_chase.png`、`replay_landing.png`、`replay_mid.png`。2D 俯视/剖面截图（`console_top_check.png`、`replay_top.png`、`replay_hover_top.png`、`replay_profile.png`）不受 3D 改动影响。
+- **实拍**：v4.6 已按明亮主题重拍全套截图——`planning_*.png`、`home_check.png`、`lab_check.png`、`console_check.png`、`console_tall_check.png`、`console_fail_check.png`、`console_perception_ok/fail.png`、`console_top_check.png`、`replay_climb.png`、`replay_chase.png`、`replay_landing.png`、`replay_mid.png`、`replay_top.png`、`replay_hover_top.png`、`replay_profile.png`（2D 俯视/剖面与 A* 实验室画布同步改为浅色）。
 - **已知限制**：程序化纹理与建筑仍是风格化写实，不是摄影测量/DEM 正射影像；天空为背景贴图，不参与环境光照/反射；未做草地/灌木实例、体积云、风摆或后处理泛光；建筑为贴合碰撞圆柱的视觉模型，不改变后端障碍几何。
+
+## 明亮主题（v4.6）
+
+- **整站配色**：从深色监控风改为明亮的高山白昼风——页面底色为浅蓝灰渐变（`#f7fafc → #eef4f8 → #e7eff6`），顶栏为半透明白色玻璃条，面板/卡片为白底 + `#dfe8ef` 细边 + 轻阴影；主色青绿 `#0b9b93`，成功 `#0c8a60`，警示琥珀 `#a56808`，错误珊瑚 `#c04444`，正文 `#162b39` / 次文 `#647b8b`。覆盖首页、仿真控制台、2D A* 实验室、2D 俯视/剖面与回放/规划叠加层。
+- **专注态（规划/回放）**：面板隐藏后的 3D 舞台保留圆角、浅描边与轻阴影；规划 HUD、回放 HUD、底部控制条、跳过/退出按钮全部改成白色玻璃（`rgba(255,255,255,.92–.94)`）+ 深色文字；ACTIVE 按钮浅青绿底 + 深青字；播放键为青绿渐变；退出回放为浅珊瑚；迷你俯视地图白底浅边框。与场景的蓝天/草甸/雪山自然衔接，不再出现“深色悬浮条压在明亮场景上”。
+- **2D 与图表**：`TopDownView` 改为浅底 `#f8fbfd`：树为柔和绿点、安全圈为浅珊瑚虚线、NFZ 浅红、路径青绿、起点绿/终点珊瑚、无人机箭头深青；`ProfileView` 改为浅底 + 浅绿地形填充 + 青绿飞行线与净空区；`LabView` 画布改为白底、开放/已扩展浅青、障碍灰蓝、路径琥珀、f 值深青；图例色块同步。A* 实验室内嵌的 `f = g + h` 说明保留。
+- **控件细节**：范围滑块改为自定义浅色轨道 + 白边青绿圆点拇指（原生 range 在深色系统主题下会渲染成黑色轨道）；输入框/下拉改浅底 + 青绿聚焦环；`color-scheme: light` + `:focus-visible` 键盘焦点环；首页/实验室主按钮为青绿渐变，次按钮白底细边。
+- **3D 地图标签**：起点/终点/最高点/飞鸟/禁飞区/“直飞会撞”/20 m 标尺由深色卡片换成白色胶囊 + 深色文字（`CanvasTexture` 指定 sRGB，并加同色描边保证缩小后仍可读）；鸟/禁飞区等关键标签文字改用深珊瑚/深绿。
+- **验证**：构建、后端 19 tests、回放 7 tests 与原有 CDP smoke 全部通过（颜色/布局改动不影响状态机与回放逻辑）；`home_check.png`、`lab_check.png`、`console_check.png`、`console_fail_check.png`、`console_top_check.png`、`replay_*.png`、`planning_*.png` 已全部重拍验收。
 
 ## 启动方式
 

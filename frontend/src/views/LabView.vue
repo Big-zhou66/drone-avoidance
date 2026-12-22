@@ -1,4 +1,4 @@
-﻿<script setup>
+<script setup>
 import { ref, reactive, onMounted, onBeforeUnmount, watch } from 'vue'
 
 const COLS = 40
@@ -241,7 +241,7 @@ function draw() {
   if (!ctx) return
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.clearRect(0, 0, W, H)
-  ctx.fillStyle = '#0e1822'
+  ctx.fillStyle = '#f8fbfd'
   ctx.fillRect(0, 0, W, H)
 
   const s = search
@@ -260,23 +260,23 @@ function draw() {
     for (let c = 0; c < COLS; c++) {
       const i = cellIndex(c, r)
       const x = c * CELL, y = r * CELL
-      let fill = '#101b25'
-      if (walls[i]) fill = '#3b5068'
+      let fill = '#ffffff'
+      if (walls[i]) fill = '#4f6f8a'
       else if (s) {
         const closed = s.closedAt[i] >= 0 && s.closedAt[i] < stepIdx.value
-        if (closed) fill = '#1d3a4d'
-        else if (openSet.has(i)) fill = '#2b7ea6'
+        if (closed) fill = '#d6e6f0'
+        else if (openSet.has(i)) fill = '#a9dce8'
       }
       ctx.fillStyle = fill
       ctx.fillRect(x, y, CELL, CELL)
-      ctx.strokeStyle = '#1a2833'
+      ctx.strokeStyle = '#e3ecf2'
       ctx.lineWidth = 1
       ctx.strokeRect(x + 0.5, y + 0.5, CELL - 1, CELL - 1)
 
       if (showF.value && s && !walls[i] && s.f[i] < Infinity) {
         const closed = s.closedAt[i] >= 0 && s.closedAt[i] < stepIdx.value
         if (closed || openSet.has(i)) {
-          ctx.fillStyle = closed ? 'rgba(150,180,200,0.45)' : 'rgba(225,245,255,0.95)'
+          ctx.fillStyle = closed ? 'rgba(63, 92, 112, 0.62)' : '#0b6570'
           ctx.fillText(Math.round(s.f[i]), x + CELL / 2, y + CELL / 2 + 3)
         }
       }
@@ -291,12 +291,12 @@ function draw() {
       if (k === 0) ctx.moveTo(x, y)
       else ctx.lineTo(x, y)
     })
-    ctx.strokeStyle = '#ffd166'
+    ctx.strokeStyle = '#f0b42c'
     ctx.lineWidth = 4
     ctx.lineJoin = 'round'
     ctx.lineCap = 'round'
     ctx.stroke()
-    ctx.fillStyle = '#ffd166'
+    ctx.fillStyle = '#f0b42c'
     s.path.forEach((i, k) => {
       if (k === 0 || k === s.path.length - 1) return
       ctx.beginPath()
@@ -307,7 +307,7 @@ function draw() {
 
   if (latest >= 0) {
     const x = (latest % COLS) * CELL, y = Math.floor(latest / COLS) * CELL
-    ctx.strokeStyle = '#7ef0ff'
+    ctx.strokeStyle = '#0b9b93'
     ctx.lineWidth = 2
     ctx.strokeRect(x + 1, y + 1, CELL - 2, CELL - 2)
   }
@@ -319,12 +319,12 @@ function draw() {
     ctx.arc(x, y, CELL * 0.32, 0, Math.PI * 2)
     ctx.fillStyle = color
     ctx.fill()
-    ctx.strokeStyle = '#08121a'
+    ctx.strokeStyle = '#ffffff'
     ctx.lineWidth = 2
     ctx.stroke()
   }
-  marker(start, '#38e2d0')
-  marker(goal, '#ff6b6b')
+  marker(start, '#17966b')
+  marker(goal, '#d94f4f')
 }
 
 function cellFromEvent(e) {
@@ -528,70 +528,77 @@ onBeforeUnmount(stopPlay)
   align-items: start;
 }
 .panel {
-  background: #0f1720;
-  border: 1px solid #223442;
-  border-radius: 12px;
+  background: #fff;
+  border: 1px solid #dfe8ef;
+  border-radius: 14px;
   padding: 16px;
   display: flex;
   flex-direction: column;
   gap: 14px;
+  box-shadow: 0 10px 26px rgba(26, 55, 75, 0.06);
 }
 .head-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.head h2 { font-size: 18px; color: #e6f1f6; }
-.backlink { font-size: 12px; color: #38e2d0; text-decoration: none; white-space: nowrap; }
-.backlink:hover { text-decoration: underline; }
-.head .formula { margin-top: 7px; font-size: 11px; color: #5d7c8c; letter-spacing: 0; }
+.head h2 { font-size: 18px; color: #122a39; }
+.backlink { font-size: 12px; color: #0b8d85; text-decoration: none; white-space: nowrap; font-weight: 600; }
+.backlink:hover { text-decoration: underline; color: #08736d; }
+.head .formula { margin-top: 7px; font-size: 11px; color: #7b8f9d; letter-spacing: 0; }
 .group h3 {
   font-size: 11px;
-  color: #7fa0b0;
-  font-weight: 500;
+  color: #6c8292;
+  font-weight: 600;
   letter-spacing: 1px;
   margin-bottom: 8px;
 }
 .row { display: flex; gap: 8px; flex-wrap: wrap; }
 button {
-  background: #142330;
-  color: #cfe2ec;
-  border: 1px solid #263d4d;
-  border-radius: 7px;
+  background: #f7fafc;
+  color: #31495a;
+  border: 1px solid #d3dfe8;
+  border-radius: 8px;
   padding: 7px 11px;
   font-size: 12px;
   cursor: pointer;
   transition: 0.12s;
 }
-button:hover { border-color: #3f6a80; color: #fff; }
-button:disabled { opacity: 0.4; cursor: default; }
-button.on { background: #0d3345; border-color: #38e2d0; color: #38e2d0; }
-button.primary { background: #0d3b36; border-color: #2aa79a; color: #c8fff6; }
-.slider { display: flex; align-items: center; gap: 10px; font-size: 12px; color: #9fb6c3; margin-top: 8px; }
-.slider input { flex: 1; accent-color: #38e2d0; }
-.check { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #9fb6c3; margin-top: 8px; }
+button:hover { border-color: #0b9b93; color: #08736d; background: #fff; }
+button:disabled { opacity: 0.45; cursor: default; }
+button.on { background: #e4f6f4; border-color: #7bd0c8; color: #08736d; font-weight: 600; }
+button.primary {
+  background: linear-gradient(90deg, #0b9b93, #25b6aa); border-color: transparent; color: #fff;
+  font-weight: 600; box-shadow: 0 6px 14px rgba(11, 155, 147, 0.2);
+}
+button.primary:hover { color: #fff; filter: brightness(1.04); }
+.slider { display: flex; align-items: center; gap: 10px; font-size: 12px; color: #41596a; margin-top: 8px; }
+.slider input { flex: 1; accent-color: #0b9b93; }
+.check { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #41596a; margin-top: 8px; }
+.check input { accent-color: #0b9b93; }
 .stats {
-  background: #0a121a;
-  border: 1px solid #1d2e3b;
-  border-radius: 8px;
+  background: #f7fafc;
+  border: 1px solid #e2ebf1;
+  border-radius: 10px;
   padding: 10px 12px;
   display: grid;
   gap: 7px;
 }
 .stats div { display: flex; justify-content: space-between; font-size: 12px; }
-.stats span { color: #7e98a6; }
-.stats b { color: #dff1f8; font-family: Consolas, monospace; }
-.legend { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; font-size: 11px; color: #8ea5b2; }
+.stats span { color: #718796; }
+.stats b { color: #18303f; font-family: Consolas, monospace; }
+.legend { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; font-size: 11px; color: #5a7181; }
 .legend span { display: flex; align-items: center; gap: 6px; }
-.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
-.c-open { background: #2b7ea6; }
-.c-closed { background: #1d3a4d; }
-.c-wall { background: #3b5068; }
-.c-path { background: #ffd166; }
-.c-start { background: #38e2d0; }
-.c-goal { background: #ff6b6b; }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 1px solid rgba(20, 45, 60, 0.1); }
+.c-open { background: #9ed9e5; }
+.c-closed { background: #d6e6f0; }
+.c-wall { background: #4f6f8a; }
+.c-path { background: #f0b42c; }
+.c-start { background: #17966b; }
+.c-goal { background: #d94f4f; }
 .stage { display: flex; flex-direction: column; align-items: center; gap: 12px; }
 canvas {
-  background: #0e1822;
-  border: 1px solid #223442;
-  border-radius: 10px;
+  background: #f8fbfd;
+  border: 1px solid #d5e1e9;
+  border-radius: 12px;
   cursor: crosshair;
   touch-action: none;
+  box-shadow: 0 12px 30px rgba(26, 55, 75, 0.08);
 }
 </style>

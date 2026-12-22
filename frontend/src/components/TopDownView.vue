@@ -44,7 +44,7 @@ function draw() {
   const ctx = canvas.getContext('2d')
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.clearRect(0, 0, w, h)
-  ctx.fillStyle = '#081017'
+  ctx.fillStyle = '#f8fbfd'
   ctx.fillRect(0, 0, w, h)
 
   const extent = props.extent || 100
@@ -56,7 +56,7 @@ function draw() {
   const toPx = (x, z) => [cx + x * scale, cy + z * scale]
 
   // frame
-  ctx.strokeStyle = '#1e2d3a'
+  ctx.strokeStyle = '#d3dfe8'
   ctx.lineWidth = 1
   ctx.strokeRect(cx - extent * scale, cy - extent * scale, extent * 2 * scale, extent * 2 * scale)
 
@@ -65,18 +65,18 @@ function draw() {
     const [px, pz] = toPx(n[0], n[1])
     ctx.beginPath()
     ctx.arc(px, pz, n[2] * scale, 0, Math.PI * 2)
-    ctx.fillStyle = 'rgba(255, 90, 90, 0.10)'
+    ctx.fillStyle = 'rgba(214, 79, 79, 0.09)'
     ctx.fill()
     ctx.save()
     ctx.setLineDash([5, 4])
-    ctx.strokeStyle = 'rgba(255, 107, 107, 0.85)'
+    ctx.strokeStyle = 'rgba(196, 70, 70, 0.8)'
     ctx.lineWidth = 1.5
     ctx.stroke()
     ctx.restore()
   }
 
   // buildings
-  ctx.fillStyle = '#7f8f9c'
+  ctx.fillStyle = '#8b9aa8'
   for (const b of props.buildings || []) {
     const [px, pz] = toPx(b[0], b[1])
     ctx.beginPath()
@@ -85,7 +85,7 @@ function draw() {
   }
 
   // trees
-  ctx.fillStyle = '#3d6b46'
+  ctx.fillStyle = '#6a9d6e'
   for (const t of props.trees || []) {
     const [px, pz] = toPx(t[0], t[1])
     ctx.beginPath()
@@ -96,7 +96,7 @@ function draw() {
   // inflated safety circles
   ctx.save()
   ctx.setLineDash([4, 4])
-  ctx.strokeStyle = 'rgba(214, 96, 80, 0.55)'
+  ctx.strokeStyle = 'rgba(196, 88, 74, 0.48)'
   ctx.lineWidth = 1
   for (const t of props.trees || []) {
     const [px, pz] = toPx(t[0], t[1])
@@ -114,7 +114,7 @@ function draw() {
       if (i === 0) ctx.moveTo(px, pz)
       else ctx.lineTo(px, pz)
     })
-    ctx.strokeStyle = '#38e2d0'
+    ctx.strokeStyle = '#0b9b93'
     ctx.lineWidth = 2.5
     ctx.lineJoin = 'round'
     ctx.stroke()
@@ -126,9 +126,9 @@ function draw() {
     const [px, pz] = toPx(b.x, b.z)
     ctx.beginPath()
     ctx.arc(px, pz, bR, 0, Math.PI * 2)
-    ctx.fillStyle = '#ff5d73'
+    ctx.fillStyle = '#d94a5c'
     ctx.fill()
-    ctx.strokeStyle = 'rgba(8, 16, 23, 0.9)'
+    ctx.strokeStyle = '#ffffff'
     ctx.lineWidth = 1
     ctx.stroke()
   }
@@ -141,12 +141,12 @@ function draw() {
     ctx.arc(px, pz, 6, 0, Math.PI * 2)
     ctx.fillStyle = color
     ctx.fill()
-    ctx.strokeStyle = '#04131a'
+    ctx.strokeStyle = '#ffffff'
     ctx.lineWidth = 2
     ctx.stroke()
   }
-  mark(props.start, '#3ddc97')
-  mark(props.goal, '#ff5d73')
+  mark(props.start, '#17966b')
+  mark(props.goal, '#d94f4f')
 
   // live UAV marker (arrow = heading)
   if (props.current) {
@@ -159,11 +159,11 @@ function draw() {
     ctx.save()
     ctx.beginPath()
     ctx.arc(px, pz, r * 1.9, 0, Math.PI * 2)
-    ctx.fillStyle = 'rgba(56, 226, 208, 0.18)'
+    ctx.fillStyle = 'rgba(11, 155, 147, 0.16)'
     ctx.fill()
     ctx.beginPath()
     ctx.arc(px, pz, r * 1.25, 0, Math.PI * 2)
-    ctx.strokeStyle = 'rgba(56, 226, 208, 0.8)'
+    ctx.strokeStyle = 'rgba(11, 155, 147, 0.85)'
     ctx.lineWidth = 1.5
     ctx.stroke()
     ctx.beginPath()
@@ -171,14 +171,14 @@ function draw() {
     ctx.lineTo(px - ux * r * 1.1 - uz * r * 0.85, pz - uz * r * 1.1 + ux * r * 0.85)
     ctx.lineTo(px - ux * r * 1.1 + uz * r * 0.85, pz - uz * r * 1.1 - ux * r * 0.85)
     ctx.closePath()
-    ctx.fillStyle = '#eafffb'
+    ctx.fillStyle = '#0a7f78'
     ctx.fill()
-    ctx.strokeStyle = '#04221f'
-    ctx.lineWidth = 1.5
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = 1.6
     ctx.stroke()
     ctx.beginPath()
     ctx.arc(px, pz, r * 0.42, 0, Math.PI * 2)
-    ctx.fillStyle = '#38e2d0'
+    ctx.fillStyle = '#ffffff'
     ctx.fill()
     ctx.restore()
   }
@@ -213,9 +213,11 @@ canvas {
   left: 14px;
   bottom: 12px;
   font-size: 12px;
-  color: #3ddc97;
-  background: rgba(8, 16, 23, 0.8);
+  color: #0a7a58;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #d8e4eb;
   padding: 5px 10px;
-  border-radius: 6px;
+  border-radius: 7px;
+  box-shadow: 0 4px 12px rgba(20, 45, 65, 0.08);
 }
 </style>

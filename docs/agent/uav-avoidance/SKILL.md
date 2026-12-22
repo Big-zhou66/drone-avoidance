@@ -1,4 +1,4 @@
-﻿---
+---
 name: uav-avoidance
 description: 低空无人机智能避障路径规划决策系统（山区环境仿真）——毕设项目专属约定：三层架构、模块接口、指标口径、实验矩阵、开发流程与已知坑。当任务涉及本项目的算法、场景、实验或前端时使用。
 ---
@@ -125,6 +125,7 @@ description: 低空无人机智能避障路径规划决策系统（山区环境�
 25. **地形纹理方向与配色（v4.5）**：`terrainSurface.js` 用 `DataTexture(flipY=false)`，行 0 对应 `z=-extent`，UV 与高程网格一致；地形平均坡度约 1.49（几乎处处陡），**不能用 slope>0.5 判岩石**，否则整座山变灰褐；v4.5 按高程 + 大尺度噪声 + 极端坡度（slope>1.9）混合草甸/岩石，雪线约 0.79·hmax；bump 是 512² 重复纹理；若改 UV 或坡度，务必先用 `q_static`/`q_climb` 确认草甸没有被岩石吞没
 26. **建筑/飞鸟/NFZ 视觉包络（v4.5）**：`buildings.js` 三类建筑（屋/塔/仓）所有部件必须落在引擎碰撞圆柱 `(radius, height)` 内，屋顶/烟囱/信标不要超界；飞鸟组先按速度 yaw 对齐，方向线就只能是本地 +Z，否则会转两次；NFZ 墙用 CanvasTexture（半透明扫描带），重建前先 `nfzGroup.userData.wallTex.dispose()`；天空 `sky.js` 地平线以下用蓝灰雾色，因为 chase/俯拍镜头大多俯视、看到的是地平线以下背景，深灰会被误认为“画质差/阴天”
 27. **文档/烟测同步**：新增规划阶段后，`replay_auto_smoke` 等待 `state=playing` 的 25 s 超时仍够用（规划 7.7 s + 规划计算约 1 s）；`replay_end_smoke` 需用 `?t=120.5`（自动播放）而非 `play=0`；更新 README 时要同步本 SKILL 与 `.dsh/skills/uav-avoidance/SKILL.md`（两份保持同哈希），并把 `plan_smoke.mjs` 的全局 `seen` 阶段记录改成跨 `waitFor` 累积，否则会误报“阶段顺序”失败
+28. **明亮主题（v4.6）不要只换 CSS 变量**：全站浅色化要同时改 5 类对象——① `App.vue` 全局底色/顶栏/导航；② `ConsoleView` 的 `.panel/.stage/.foot/.runbar` 与规划/回放 HUD、底部控制条、回放/规划完成态覆盖层（原深色 `rgba(8,16,23,...)` 要全部换白色玻璃，否则出现“深色悬浮条压在亮场景上”）；③ `TopDownView`/`ProfileView`/`LabView` 的 **canvas 绘制色**（只改 CSS 不改 canvas 会留下黑底图）；④ 3D 场景内 `makeLabel` 文字与描边——白胶囊必须给 `CanvasTexture.colorSpace = THREE.SRGBColorSpace`，否则深色文字经线性/输出转换后发白；同时字号/描边要加大（小标签被 mip 采样后会变淡）；⑤ 原生控件：OS 深色主题下 `input[type=range]` 会继承黑轨道，需自定义 `::-webkit-slider-runnable-track` / `::-webkit-slider-thumb`（浅轨 + 白边青绿拇指）和 Firefox 伪元素；`color-scheme: light` 本身不足以保证。改完务必重拍 `home/lab/console/fail/top/replay_*/planning_*` 全套截图，并检查 3D 标签、迷你地图、剖面图与失败态（浅红/浅黄/浅青底 + 深色字）的可读性；CDP smoke 依赖的 `data-*`、按钮文本、focus 显隐逻辑不变
 
 ## 现实层（v4，2026-12-21）
 
@@ -143,6 +144,7 @@ description: 低空无人机智能避障路径规划决策系统（山区环境�
 - 待办：通信/GNSS 遮挡（可选）、更强的飞鸟运动预测（当前匀速 + 裕度）、真实返航航迹模拟（当前 RTH 仅为决策/展示标签）
 - **树木建模（v4.4）**：`src/three/conifer.js` 程序化 3D 针叶林替代稀疏全树卡片；4 变体（不同冠幅/锥度/层数）× 每棵随机 yaw/微倾/宽高/绿色 tint；260 棵 = 1 树干 + 4×2 变体/内芯 InstancedMesh；`scripts/make_tree_assets.py` 生成 bough_a/b/c 与 bark；叶卡 alphaTest + customDepthMaterial 阴影（v4.5 加 alphaToCoverage，纹理 1024×512 / 树皮 512×1024）；v4.4 实测 57 fps；截图 `replay_climb.png` / `replay_chase.png` / `replay_landing.png` 已更新
 - **规划过程 + 场景画质（v4.5）**：2.5D/HOVER/RETURN 只要规划成功且有 search 也播规划过程，结束后回静态；后端搜索树 `trace`（3D ≤600 / 2.5D ≤800 / 感知合并）+ `expanded/open_peak`；`src/three/planTrace.js` 做搜索树/扩展波/当前头/回溯线/平滑揭晓，HUD 阶段 `搜索→回溯→平滑→回放`，默认约 7.7 s 后自动进回放，可“跳过”，`?planning=0` 直进回放；`data-plan-state` 可机读。场景：`terrainSurface.js`（299² 网格 + 1024² 草/岩/雪反照率 + 512² bump）、`buildings.js`（木屋/石塔/谷仓 + 暖光窗 + 雪顶）、`birds.js`（扇翼鸟）、NFZ 全息筒 + 地面双环、散石 44 块、`sky.js` 全景天空；渲染 1.5× 内部分辨率 + 2048 PCF 缓存阴影 + alphaToCoverage，回放约 35–45 fps；新增 `planning_search/backtrace/smooth.png`、`planning_search_25d.png` 与更新 `console_check` 等实拍
+- **明亮主题（v4.6）**：整站由深色监控风改为高山白昼明亮配色（浅蓝灰渐变底 + 白色面板/卡片 + 青绿 `#0b9b93` 主色 + 深灰正文）；顶栏半透明白玻璃；规划/回放 HUD、控制条、跳过/退出按钮改白色玻璃 + 深色字；`TopDownView`/`ProfileView`/`LabView` 画布改浅底；3D 地图标签改白色胶囊 + 深色字（sRGB + 同色描边）；自定义 range 浅轨 + 青绿拇指；全套截图已重拍（home/lab/console/fail/top/replay/planning），CDP smoke 与 27/19/7 项测试口径不变
 - 回放后续：真实 DEM/正射影像、机体细节、关键事件慢放/暂停、视频导出、真实返航航迹；当前四旋翼与针叶树/建筑均为程序化示意模型，近景枝片仍为 alpha 卡片，Demo 不做照片级渲染
 
 ## 当前阶段（2026-12）
@@ -153,6 +155,7 @@ description: 低空无人机智能避障路径规划决策系统（山区环境�
 - ✅ v4.4 树木建模：程序化 3D 针叶树（4 变体实例化 + 针叶枝卡 + 树干/树皮 + 内芯）替代全树卡片；260 棵约 57 fps；旧 `tree_cards` 与旧探索脚本清理
 - ⚠️ M2 数据库/Celery 未接；M4 动态只做悬停；**RTH 仅决策/展示标签（未模拟真实返航航迹）**；M5 实验未接界面
 - ✅ v4.5 规划过程 + 场景/画质：搜索树 trace 回放（搜索→回溯→平滑→回放，可跳过）、高山地表纹理、三类村落建筑、扇翼飞鸟、全息 NFZ、全景天空、1.5× 渲染 + 2048 缓存阴影 + alpha-to-coverage；后端 19 tests、回放 7 tests、规划/2.5D/自动/交互/结束 CDP smoke 13+6+6+11+1 通过
+- ✅ v4.6 明亮主题：整站浅色化（顶栏/面板/控制条/规划与回放 HUD/2D 画布/3D 标签/滑块/焦点态），所有截图重拍；功能与测试口径不变
 - ⚠️ 规划过程为**采样回放**（600/800 点，扩展数按进度插值），非逐步真实耗时；2.5D 的 APF 逐帧力矢量尚未动画；建筑为贴合碰撞圆柱的视觉模型，不参与后端几何
 - ❌ 待补：通信/GNSS 遮挡、真实返航航迹、密度 +50% 实验、50 次蒙特卡洛界面、对比/消融、DEM/正射影像、草地/灌木实例与后处理
 - 🔬 YOLO 样例已跑通（真实鸟图 2 只，90–115 ms/帧），未接入系统
