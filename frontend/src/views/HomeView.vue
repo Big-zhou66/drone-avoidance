@@ -29,13 +29,13 @@
     <section class="bench">
       <div class="bench-head">
         <h2>基准结果</h2>
-        <span>30 种子 · 260 树 · 8 建筑 · 2 禁飞区</span>
+        <span>30 种子 · 260 树 · 8 建筑 · 2 禁飞区 · 无飞鸟（预实验）</span>
       </div>
       <table>
         <thead>
           <tr>
             <th>方法</th>
-            <th>净空成功率</th>
+            <th>严格成功率</th>
             <th>任务可行率</th>
             <th>平均间距</th>
             <th>平均路径</th>
@@ -51,10 +51,11 @@
             <td>2.5D A* + APF</td><td class="mid">73.3%</td><td class="bad">30.0%</td><td>8.17 m</td><td>3141.8 m</td><td>534.2 s</td><td>78.2 Wh</td>
           </tr>
           <tr>
-            <td>纯 APF</td><td class="bad">0%</td><td class="bad">0%</td><td>7.12 m</td><td>6263.8 m</td><td>1044.0 s</td><td>1211.9 Wh</td>
+            <td>纯 APF</td><td class="bad">0%</td><td class="bad">0%</td><td>7.12 m</td><td>6263.8 m</td><td>1044.0 s</td><td>12111.9 Wh</td>
           </tr>
         </tbody>
       </table>
+      <p class="bench-note">严格成功率 = 到达且最小净空达标；纯 APF 多数任务超时，能耗为含超时任务的累计均值；正式实验将按任务书扩至 ≥50 次/场景。</p>
     </section>
   </div>
 </template>
@@ -118,6 +119,7 @@ onMounted(async () => {
 .bench-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 12px; }
 .bench-head h2 { font-size: 15px; color: #31495a; font-weight: 700; }
 .bench-head span { font-size: 11px; color: #7d909d; }
+.bench-note { margin: 10px 0 0; padding-top: 9px; border-top: 1px solid #e7eef3; font-size: 11px; line-height: 1.6; color: #7d909d; }
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
 th, td { padding: 9px 6px; text-align: right; border-bottom: 1px solid #e7eef3; }
 th:first-child, td:first-child { text-align: left; }
