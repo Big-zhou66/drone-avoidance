@@ -49,7 +49,7 @@ drone-avoidance/
 │  ├─ package.json
 │  └─ Dockerfile
 ├─ docker/mysql/init.sql     # 9 张表的建表语句
-├─ docs/
+├─ docs/                     # 设计文档与开题答辩材料（docs/defense_2027/）
 └─ scripts/                  # make_tree_assets.py / fetch_polyhaven.py / dev-*.ps1
 ```
 
@@ -221,6 +221,17 @@ npm run dev
 | `mission_metric` | 指标（路径长度/净空/耗时等） |
 | `behavior_log` | 行为决策日志 |
 | `dynamic_obstacle` | 动态障碍（鸟） |
+
+## 开题答辩材料（2027-01）
+
+全套材料在 [`docs/defense_2027/`](docs/defense_2027/README.md)：
+
+- **5 页正式答辩 PPT**：按老师要求的 5 页结构（题目/专业/姓名、研究内容与问题、研究方法、实验数据、文献列表），含逐页讲稿备注。
+- **开题报告修订版**：保留学校模板；按“计划口径”重写，不写死现有系统；参考文献 30 篇（中文 7、外文 23）；9 页。
+- **15 页详细版 PPT（修订）**：修复原版封面重叠、连线穿字、卡片重叠、进度与口径问题，供问答备用。
+- **答辩修改清单与问答准备**、**5 页逐页讲稿**、PDF 预览（`previews/`）与生成脚本（`scripts/`）。
+
+答辩前需自行补：姓名、学号、指导教师、职称等个人信息；实验数据为 30 seeds 预实验，正式实验按任务书 3 类场景 × ≥50 seeds 推进；口径与回答话术见材料内 README 与问答清单。
 
 ## 里程碑
 
