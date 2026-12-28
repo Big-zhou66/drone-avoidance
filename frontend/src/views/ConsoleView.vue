@@ -169,7 +169,9 @@
           <span class="replay-tag">回放</span>
           <b>{{ replayState === 'done' ? '到达终点' : replayBehavior }}</b>
           <span>AGL {{ replayAgl.toFixed(1) }} m</span>
+          <span>{{ replaySpeed.toFixed(1) }} m/s</span>
         </div>
+        <Transition name="rv-fade">
         <div class="replay-overlay replay-top" v-if="replay.view === 'top'">
           <TopDownView
             :trees="data?.trees"
@@ -186,6 +188,8 @@
             :show-caption="false"
           />
         </div>
+        </Transition>
+        <Transition name="rv-fade">
         <div class="replay-overlay replay-profile" v-if="replay.view === 'profile'">
           <ProfileView
             :trajectory="data?.trajectory"
@@ -194,6 +198,8 @@
             :show-caption="false"
           />
         </div>
+        </Transition>
+        <Transition name="rv-fade">
         <div
           class="replay-mini"
           v-if="replay.view === 'chase'"
@@ -217,6 +223,7 @@
             :show-caption="false"
           />
         </div>
+        </Transition>
         <div class="replay-bar">
           <button class="rbtn play" type="button" :aria-label="replay.playing ? '暂停回放' : '播放回放'" @click="toggleReplayPlay">{{ replay.playing ? '❚❚' : '▶' }}</button>
           <input class="rscrub" type="range" min="0" :max="replay.duration" step="0.05" :value="playT" @input="onReplayScrub" aria-label="回放进度" />
@@ -379,15 +386,19 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import TopDownView from '../components/TopDownView.vue'
 import ProfileView from '../components/ProfileView.vue'
-import { buildConiferForest } from '../three/conifer.js'
+import { buildConiferForest, setWindTime } from '../three/conifer.js'
+import { buildQuadrotor, animateQuadrotor } from '../three/quadrotor.js'
+import { createDustSystem } from '../three/dust.js'
 import { buildPlanShow } from '../three/planTrace.js'
 import { buildTerrainGeometry, makeTerrainTextures } from '../three/terrainSurface.js'
 import { makeAlpineSky } from '../three/sky.js'
 import { buildVillage } from '../three/buildings.js'
 import { makeBird } from '../three/birds.js'
+import { buildBirdMotion } from '../replay/birdMotion.js'
 import {
   buildPlayback,
   sampleAt,
+  sampleFlightAt,
   behaviorAt as playbackBehaviorAt,
   phaseAt as playbackPhaseAt,
   buildCues,
@@ -444,6 +455,7 @@ const playSample = ref(null)
 const replayBirds = ref([])
 const replayBehavior = ref('')
 const replayAgl = ref(0)
+const replaySpeed = ref(0)
 const replaySpeeds = [0.5, 1, 2]
 const replayViews = [
   { id: 'chase', label: '3D' },
@@ -540,9 +552,12 @@ let pathRevealTimer = 0
 
 // replay-only scene objects (built lazily, kept out of the normal path)
 let droneGroup = null
-let droneRotors = []
+let droneRig = null
 let droneTrail = null
 let birdObjects = []
+let birdMotion = null
+let dust = null
+let sceneDecor = null
 let playbackModel = null
 let planShow = null
 let planStartedAt = 0
@@ -556,7 +571,21 @@ let replayCues = []
 let savedCamera = null
 let savedViewMode = 'global'
 const camLook = new THREE.Vector3()
-const DRONE_Y_OFFSET = 1.15
+const DRONE_Y_OFFSET = 1.02
+// Visual flight rig state: the smooth spline gives analytic target motion;
+// yaw/pitch/roll/rotor RPM are additionally damped so manoeuvres feel like a
+// real airframe instead of a model snapped to the next waypoint.
+const replayFlight = reactive({
+  initialized: false,
+  yaw: 0,
+  pitch: 0,
+  roll: 0,
+  rotorRpm: 0.85,
+  camHeading: 0,
+  camOrbit: 0,
+  hoverPhase: 0,
+})
+let replayCamFov = 42
 
 const segments = computed(() => data.value?.decision?.segments ?? [])
 
@@ -720,9 +749,14 @@ function initScene() {
   renderer.toneMapping = THREE.ACESFilmicToneMapping
   renderer.toneMappingExposure = 1.06
   // Render at >=1.5x even on 1x displays: big win for thin branches, shadows
-  // and foliage edges (the "mosaic" look at native 1x resolution).
-  const renderScale = Math.min(2.4, Math.max(window.devicePixelRatio || 1, 1.5))
-  renderer.setPixelRatio(renderScale)
+  // and foliage edges (the "mosaic" look at native 1x resolution). While an
+  // opaque 2D overlay (top/profile) covers the 3D stage we drop the internal
+  // resolution: the 3D frame underneath is only seen during the cross-fade,
+  // and the saved fill-rate keeps the replay at 40-60 fps in dense forest.
+  const renderBaseScale = Math.min(2.4, Math.max(window.devicePixelRatio || 1, 1.5))
+  let renderCurrentScale = renderBaseScale
+  let overlayCovering = false
+  renderer.setPixelRatio(renderBaseScale)
   renderer.setSize(host.clientWidth, host.clientHeight)
   host.appendChild(renderer.domElement)
 
@@ -748,15 +782,25 @@ function initScene() {
 
   raycaster = new THREE.Raycaster()
 
-  // 20 m scale bar on the ground plane (true 3-D length, not a HUD overlay)
+  // 20 m scale bar, reference grid and axis triad are builder/debug aids;
+  // they are hidden during the cinematic replay so nothing reads as a HUD
+  // gizmo planted in the forest.
+  sceneDecor = new THREE.Group()
   const barGeo = new THREE.BufferGeometry().setFromPoints([
     new THREE.Vector3(-86, 8, -86),
     new THREE.Vector3(-66, 8, -86),
   ])
   const bar = new THREE.Line(barGeo, new THREE.LineBasicMaterial({ color: 0xc8d8e2, depthTest: false }))
   bar.renderOrder = 35
-  scene.add(bar)
-  scene.add(makeLabel('20 m', -76, 18, -86, '#223c4c'))
+  sceneDecor.add(bar)
+  sceneDecor.add(makeLabel('20 m', -76, 18, -86, '#223c4c'))
+  const gridHelper = new THREE.GridHelper(400, 8, 0x2a3a48, 0x18242e)
+  gridHelper.position.y = 0.6
+  sceneDecor.add(gridHelper)
+  const axes = new THREE.AxesHelper(60)
+  axes.position.set(-200, 1, 200)
+  sceneDecor.add(axes)
+  scene.add(sceneDecor)
 
   renderer.domElement.addEventListener('click', onCanvasClick)
 
@@ -775,14 +819,8 @@ function initScene() {
   // procedural 3-D conifer forest (bough cards + trunks + core)
   loadTreeModel()
   buildDrone()
-
-  // reference grid (50 m cells) + axis triad
-  const gridHelper = new THREE.GridHelper(400, 8, 0x2a3a48, 0x18242e)
-  gridHelper.position.y = 0.6
-  scene.add(gridHelper)
-  const axes = new THREE.AxesHelper(60)
-  axes.position.set(-200, 1, 200)
-  scene.add(axes)
+  dust = createDustSystem()
+  scene.add(dust.points)
 
   observer = new ResizeObserver(() => {
     if (!renderer) return
@@ -806,9 +844,20 @@ function initScene() {
       advanceReplay(dt)
     } else {
       controls.update()
+      if (dust) dust.update(dt, { active: false })
     }
     // moving drone/birds need fresh shadows; paused/static frames reuse the cache
-    if (replay.active && replay.playing && now - shadowLastAt > 90) {
+    const covering = replay.active && (replay.view === 'top' || replay.view === 'profile')
+    if (covering !== overlayCovering) {
+      overlayCovering = covering
+      renderCurrentScale = covering ? 1.0 : renderBaseScale
+      renderer.setPixelRatio(renderCurrentScale)
+      renderer.setSize(host.clientWidth, host.clientHeight)
+    }
+    setWindTime(now / 1000)
+    // moving drone/birds need fresh shadows; paused/static frames and frames
+    // hidden under the opaque top/profile overlay reuse the cached shadow map
+    if (replay.active && replay.playing && !covering && now - shadowLastAt > 90) {
       renderer.shadowMap.needsUpdate = true
       shadowLastAt = now
     }
@@ -991,6 +1040,27 @@ function buildBuildings(buildings) {
   scene.add(buildingMesh)
 }
 
+function ensureBirdMotion(json = data.value) {
+  birdMotion = null
+  if (!json?.birds?.length || !json?.timeline?.length) return null
+  try {
+    const pb = buildPlayback(json)
+    birdMotion = buildBirdMotion({
+      result: json,
+      terrainAt,
+      trees: json.trees || [],
+      buildings: json.buildings || [],
+      droneAt: (t) => sampleFlightAt(pb, t),
+      headingAt: (t) => sampleFlightAt(pb, t).heading,
+      duration: pb.duration,
+    })
+  } catch (e) {
+    birdMotion = null
+    console.warn('[replay] bird motion fallback:', e)
+  }
+  return birdMotion
+}
+
 function buildBirds(birds) {
   if (birdGroup) disposeGroup(birdGroup)
   birdGroup = new THREE.Group()
@@ -999,61 +1069,143 @@ function buildBirds(birds) {
     scene.add(birdGroup)
     return
   }
-  birds.forEach((b) => {
-    // Each bird is a movable group with a flapping silhouette; the direction
-    // line shows its constant-velocity vector.
-    const { group: g, wingL, wingR } = makeBird()
-    g.scale.setScalar(1.0)
-
-    const lb = makeLabel(`鸟 #${b.id}`, 0, 10, 0, '#7e1f2f')
-    lb.scale.set(20, 5, 1)
+  birds.forEach((b, idx) => {
+    // Natural raptor / corvid / gull variants; size varies a little per bird.
+    let made
+    try {
+      made = makeBird({ variant: idx % 4 })
+    } catch {
+      made = makeBird()
+    }
+    const g = made.group
+    g.rotation.order = 'YXZ'
+    const scale = 0.92 + ((Number(b.id) * 37) % 7) * 0.035
+    g.scale.setScalar(scale)
+    const lb = makeLabel(`鸟 #${b.id}`, 0, 8.5, 0, '#7e1f2f')
+    lb.scale.set(23, 5.75, 1)
     g.add(lb)
 
-    // the group is yaw-aligned to the velocity, so the direction line is local +Z
-    const geoLine = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(0, 0, 0),
-      new THREE.Vector3(0, 0, 24),
-    ])
-    const lineMat = new THREE.LineBasicMaterial({ color: 0xff5d73, transparent: true, opacity: 0.5 })
-    g.add(new THREE.Line(geoLine, lineMat))
-
-    g.position.set(b.x0, b.y0, b.z0)
-    g.rotation.y = Math.atan2(b.vx || 0, b.vz || 0)
+    const spawn = birdMotion?.spawnPosition(b.id)
+    const pos = spawn || { x: b.x0, y: b.y0, z: b.z0 }
+    const yaw0 = Math.atan2(b.vx || 0, b.vz || 0)
+    g.position.set(pos.x, pos.y, pos.z)
+    g.rotation.y = yaw0
     birdGroup.add(g)
-    birdObjects.push({ group: g, bird: b, label: lb, wingL, wingR })
+    birdObjects.push({
+      group: g,
+      bird: b,
+      label: lb,
+      wingL: made.wingL,
+      wingR: made.wingR,
+      wingL2: made.wingL2,
+      wingR2: made.wingR2,
+      tail: made.tail,
+      head: made.head,
+      variant: made.variant,
+      scale,
+      yaw: yaw0,
+      bank: 0,
+      pitch: 0,
+      initialized: false,
+    })
   })
   scene.add(birdGroup)
 }
 
 function resetBirds() {
-  for (const { group, bird, label, wingL, wingR } of birdObjects) {
+  for (const obj of birdObjects) {
+    const { group, bird, label, wingL, wingR } = obj
     group.visible = true
-    group.scale.setScalar(1)
+    group.scale.setScalar(obj.scale || 1)
     if (label) label.visible = true
-    if (wingL) wingL.rotation.z = -0.16
-    if (wingR) wingR.rotation.z = 0.16
-    group.rotation.y = Math.atan2(bird.vx || 0, bird.vz || 0)
-    group.position.set(bird.x0, bird.y0, bird.z0)
+    if (wingL) wingL.rotation.z = -0.1
+    if (wingR) wingR.rotation.z = 0.1
+    if (obj.wingL2) obj.wingL2.rotation.z = -0.06
+    if (obj.wingR2) obj.wingR2.rotation.z = 0.06
+    if (obj.tail) obj.tail.rotation.x = 0
+    if (obj.head) obj.head.rotation.x = 0
+    const spawn = birdMotion?.spawnPosition(bird.id)
+    const p = spawn || { x: bird.x0, y: bird.y0, z: bird.z0 }
+    obj.yaw = Math.atan2(bird.vx || 0, bird.vz || 0)
+    obj.bank = 0
+    obj.pitch = 0
+    obj.initialized = false
+    group.position.set(p.x, p.y, p.z)
+    group.rotation.set(0, obj.yaw, 0)
   }
 }
 
-function syncReplayBirds(t) {
-  const alive = new Map(birdsAt(data.value, t).map((b) => [b.id, b]))
-  for (const { group, bird, label, wingL, wingR } of birdObjects) {
+function syncReplayBirds(t, info = {}) {
+  const { dt = 0.016, snap = false } = info
+  const list = birdMotion ? birdMotion.at(t) : birdsAt(data.value, t)
+  const alive = new Map(list.map((b) => [b.id, b]))
+  let ahead = null
+  let behind = null
+  if (birdMotion && !snap) {
+    ahead = new Map(birdMotion.at(t + 0.14).map((b) => [b.id, b]))
+    behind = new Map(birdMotion.at(t - 0.14).map((b) => [b.id, b]))
+  }
+  for (const obj of birdObjects) {
+    const { group, bird, label, wingL, wingR } = obj
     const cur = alive.get(bird.id)
     if (!cur) {
       group.visible = false
-    } else {
-      group.visible = true
-      // close-up: keep the bird as a readable flapping silhouette, drop the label
-      group.scale.setScalar(0.86)
       if (label) label.visible = false
-      group.rotation.y = Math.atan2(bird.vx || 0, bird.vz || 0)
-      const flap = Math.sin(t * 13 + bird.id * 1.9) * 0.55
-      if (wingL) wingL.rotation.z = -0.16 - flap
-      if (wingR) wingR.rotation.z = 0.16 + flap
-      group.position.set(cur.x, cur.y, cur.z)
+      continue
     }
+    group.visible = true
+    if (label) label.visible = false
+    const vx = cur.vx || 0
+    const vy = cur.vy || 0
+    const vz = cur.vz || 0
+    const speedH = Math.hypot(vx, vz)
+    const yawT = speedH > 0.35 ? Math.atan2(vx, vz) : obj.yaw
+    let yawRate = 0
+    if (ahead && behind) {
+      const a = ahead.get(bird.id)
+      const b = behind.get(bird.id)
+      if (a && b) {
+        const ha = Math.atan2(a.vx || 0, a.vz || 0)
+        const hb = Math.atan2(b.vx || 0, b.vz || 0)
+        yawRate = angleDelta(ha, hb) / 0.28
+      }
+    }
+    // Bank into the turn like a real bird; pitch from climb/descent.
+    const bankT = clampNum(-Math.atan2(yawRate * speedH, 9.81) * 1.35, -0.62, 0.62)
+    const pitchT = clampNum(-Math.atan2(vy, Math.max(2.2, speedH)) * 0.85 + 0.05, -0.4, 0.4)
+    if (snap || !obj.initialized) {
+      obj.yaw = yawT
+      obj.bank = bankT
+      obj.pitch = pitchT
+      obj.initialized = true
+    } else {
+      obj.yaw = dampAngle(obj.yaw, yawT, 6.5, dt)
+      obj.bank = damp(obj.bank, bankT, 4.6, dt)
+      obj.pitch = damp(obj.pitch, pitchT, 4.6, dt)
+    }
+
+    // Flap bursts alternating with soaring glides; outer feathers lag the
+    // inner wing like a real wing beat, and the tail stabilises pitch.
+    const seed = Number(bird.id) * 1.37
+    const glideCycle = 0.5 + 0.5 * Math.sin(t * 0.52 + seed * 1.9)
+    let glide = 0
+    if (glideCycle > 0.58) glide = Math.min(1, (glideCycle - 0.58) / 0.22)
+    glide = glide * glide * (3 - 2 * glide)
+    const freq = 2.1 + (Number(bird.id) % 4) * 0.24
+    const ph = t * Math.PI * 2 * freq + seed
+    const amp = 0.68 * (1 - 0.78 * glide)
+    const flap = Math.sin(ph) * amp
+    const up = 0.1 + flap
+    if (wingL) wingL.rotation.z = -0.1 - up
+    if (wingR) wingR.rotation.z = 0.1 + up
+    if (obj.wingL2) obj.wingL2.rotation.z = -0.14 - Math.sin(ph - 0.55) * amp * 0.85
+    if (obj.wingR2) obj.wingR2.rotation.z = 0.14 + Math.sin(ph - 0.55) * amp * 0.85
+    if (obj.tail) obj.tail.rotation.x = 0.08 + Math.sin(ph + 0.8) * (0.05 + 0.06 * amp)
+    if (obj.head) obj.head.rotation.x = -0.04 + Math.sin(ph * 0.5) * 0.025
+
+    group.position.set(cur.x, cur.y, cur.z)
+    group.rotation.set(obj.pitch, obj.yaw, obj.bank)
+    group.scale.setScalar(obj.scale)
   }
 }
 
@@ -1403,52 +1555,29 @@ function buildDrone() {
     scene.remove(droneGroup)
     disposeGroup(droneGroup)
   }
-  droneRotors = []
-  droneGroup = new THREE.Group()
+  droneRig = buildQuadrotor()
+  droneGroup = droneRig.group
   droneGroup.visible = false
-  const dark = new THREE.MeshStandardMaterial({ color: 0x1b2a33, roughness: 0.38, metalness: 0.55 })
-  const accent = new THREE.MeshStandardMaterial({ color: 0x38e2d0, emissive: 0x0d4b47, emissiveIntensity: 0.7, roughness: 0.35, metalness: 0.2 })
-  const rotorMat = new THREE.MeshBasicMaterial({ color: 0x9fe9dd, transparent: true, opacity: 0.38, depthWrite: false })
-  const bladeMat = new THREE.MeshBasicMaterial({ color: 0xdcfffb, transparent: true, opacity: 0.88 })
-  const add = (mesh, cast = true) => {
-    mesh.castShadow = cast
-    droneGroup.add(mesh)
-    return mesh
-  }
-
-  add(new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.42, 1.55), dark))
-  const canopy = add(new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.22, 0.9), accent))
-  canopy.position.set(0, 0.3, -0.04)
-  const nose = add(new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.24, 0.32), accent))
-  nose.position.set(0, 0.06, 0.95)
-  for (const rot of [Math.PI / 4, -Math.PI / 4]) {
-    const arm = add(new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.1, 0.14), dark))
-    arm.rotation.y = rot
-    arm.position.y = 0.02
-  }
-  for (const [x, z] of [[1.0, 1.0], [-1.0, 1.0], [1.0, -1.0], [-1.0, -1.0]]) {
-    const hub = add(new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.18, 10), dark), false)
-    hub.position.set(x, 0.12, z)
-    const rotor = new THREE.Group()
-    rotor.position.set(x, 0.25, z)
-    rotor.add(new THREE.Mesh(new THREE.CylinderGeometry(0.78, 0.78, 0.03, 20), rotorMat))
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.035, 0.14), bladeMat)
-    rotor.add(blade)
-    const blade2 = blade.clone()
-    blade2.rotation.y = Math.PI / 2
-    rotor.add(blade2)
-    droneGroup.add(rotor)
-    droneRotors.push(rotor)
-  }
-  for (const z of [-0.55, 0.55]) {
-    const skid = add(new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.8, 0.16), dark), false)
-    skid.position.set(0, -0.55, z)
-  }
-  const cross = add(new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.1, 0.14), dark), false)
-  cross.position.set(0, -0.93, 0)
-  // stylised, slightly oversized so the drone reads at chase distance
-  droneGroup.scale.setScalar(1.15)
   scene.add(droneGroup)
+}
+
+// Height above the terrain / tree canopy that keeps the chase camera out of
+// geometry while it swings around the UAV.
+function cameraClearY(x, z, baseY) {
+  let y = Math.max(baseY, terrainAt(x, z) + 6.5)
+  for (const t of data.value?.trees || []) {
+    const [tx, tz, ground, radius, height] = t
+    if (Math.hypot(x - tx, z - tz) < radius + 2.2) {
+      y = Math.max(y, ground + height + 3.5)
+    }
+  }
+  for (const b of data.value?.buildings || []) {
+    const [bx, bz, ground, radius, height] = b
+    if (Math.hypot(x - bx, z - bz) < radius + 2.2) {
+      y = Math.max(y, ground + height + 3.5)
+    }
+  }
+  return y
 }
 
 function disposeReplayTrail() {
@@ -1479,81 +1608,203 @@ function buildReplayTrail() {
   scene.add(droneTrail)
 }
 
-function chasePose(sample) {
-  // Behind-and-above chase camera looking down the route (not a front camera
-  // looking back at the drone). Near a slope, lift further.
-  const agl = sample.y - terrainAt(sample.x, sample.z)
-  const hx = sample.heading.x
-  const hz = sample.heading.z
-  const behind = agl < 24 ? 34 : 30
-  const side = 14
-  const camX = sample.x - hx * behind + hz * side
-  const camZ = sample.z - hz * behind - hx * side
-  const camY = Math.max(
-    sample.y + (agl < 24 ? 40 : 26),
-    terrainAt(camX, camZ) + (agl < 24 ? 46 : 34),
-  )
+const clampNum = (v, a, b) => Math.min(b, Math.max(a, v))
+function angleDelta(target, current) {
+  let d = target - current
+  while (d > Math.PI) d -= Math.PI * 2
+  while (d < -Math.PI) d += Math.PI * 2
+  return d
+}
+function damp(current, target, rate, dt) {
+  return current + (target - current) * (1 - Math.exp(-rate * dt))
+}
+function dampAngle(current, target, rate, dt) {
+  return current + angleDelta(target, current) * (1 - Math.exp(-rate * dt))
+}
+
+function chasePose(f, info) {
+  // Three-quarter chase camera behind and above the drone, with a lower,
+  // closer approach for take-off/landing and a slow orbit while hovering.
+  const { agl, hovering, takeoff, landing, t, speedH } = info
+  const ch = replayFlight.camHeading
+  const hx = Math.sin(ch)
+  const hz = Math.cos(ch)
+  const rx = hz
+  const rz = -hx
+  let behind, side, camH, lookAhead, lookY
+  if (landing) {
+    const k = clampNum(agl / 12, 0, 1)
+    behind = 16.5 + 5.5 * k
+    side = 6.5
+    camH = Math.max(4.8, 4.8 + agl * 0.9)
+    lookAhead = 0
+    lookY = 0.9 - 0.25 * k
+  } else if (takeoff) {
+    // Stay above the canopy for the opening climb so the camera reads the
+    // valley instead of sitting inside the nearest spruce crown.
+    behind = 24 + Math.min(agl, 18) * 0.35
+    side = 9.5
+    camH = 24 + agl * 0.9
+    lookAhead = 3
+    lookY = 1.5
+  } else if (hovering) {
+    behind = 25
+    side = 12
+    camH = 14 + Math.min(agl, 40) * 0.25
+    lookAhead = 0
+    lookY = 1.0
+  } else {
+    const sp = clampNum(speedH, 0, 14)
+    behind = 24 + sp * 0.95
+    side = 10.5 + Math.min(2.5, sp * 0.18)
+    camH = 12 + Math.min(agl, 40) * 0.34 + Math.max(0, 24 - agl) * 1.9
+    lookAhead = 9 + sp * 1.35
+    lookY = 1.5
+  }
+  const camX = f.x - hx * behind + rx * side
+  const camZ = f.z - hz * behind + rz * side
+  let camY = cameraClearY(camX, camZ, f.y + camH)
+  // small wind/handheld breathing so the shot never feels locked to a rail
+  camY += (Math.sin(t * 1.15 + 0.4) * 0.16 + Math.sin(t * 2.6 + 1.1) * 0.06) * (landing ? 0.35 : 1)
+  camY = Math.max(camY, terrainAt(camX, camZ) + 5.2)
   return {
     camX,
     camY,
     camZ,
-    lx: sample.x + hx * 14,
-    ly: sample.y + 2,
-    lz: sample.z + hz * 14,
+    lx: f.x + hx * lookAhead,
+    ly: f.y + lookY,
+    lz: f.z + hz * lookAhead,
   }
 }
 
 function applyReplayFrame(dt, snap = false, forceUi = false) {
   if (!replay.active || !playbackModel) return
   const t = Math.min(Math.max(replayTime, 0), playbackModel.duration)
-  const sample = sampleAt(playbackModel, t)
+  const f = sampleFlightAt(playbackModel, t)
+  const phase = playbackPhaseAt(playbackModel, t)
+  const takeoff = phase === 'TAKEOFF'
+  const landing = phase === 'LANDING'
+  const hovering = playbackModel.hovers.some((h) => t >= h.t_hover && t <= h.t1)
+  const agl = Math.max(0, f.y - terrainAt(f.x, f.z))
+  const dtEff = Math.min(Math.max(dt, 0), 0.1) || 0.016
+  const snapFlight = snap || replaySnapCam || !replayFlight.initialized
+
+  // ---- attitude targets from the smooth flight state --------------------
+  const speedH = Math.max(0, f.speedH)
+  const fwdx = f.heading.x
+  const fwdz = f.heading.z
+  const yawT = Math.atan2(fwdx, fwdz)
+  const aF = f.ax * fwdx + f.az * fwdz
+  const aLat = f.ax * fwdz - f.az * fwdx
+  const yawRate = f.yawRate || 0
+  const hoverW = hovering ? 1 : Math.max(0, 1 - speedH / 1.6)
+  const wob = Math.sin(t * 1.7 + 0.6) * 0.5 + Math.sin(t * 2.9 + 1.4) * 0.5
+  let pitchT, rollT
+  if (landing) {
+    pitchT = clampNum(0.018 * aF - 0.02 * f.verticalSpeed, -0.12, 0.16)
+    rollT = clampNum(-0.6 * Math.atan2(yawRate * speedH + aLat * 0.5, 9.81), -0.28, 0.28)
+  } else {
+    // Nose-down with forward speed/acceleration; bank into turns from the
+    // lateral acceleration required to hold the turn; small hover wind wobble.
+    pitchT = clampNum(0.013 * speedH + 0.055 * aF - 0.026 * f.verticalSpeed + 0.016 * wob * hoverW, -0.2, 0.32)
+    rollT = clampNum(-1.15 * Math.atan2(yawRate * speedH + aLat * 0.55, 9.81) + 0.018 * wob * hoverW, -0.42, 0.42)
+  }
+  const groundFade = clampNum(agl / 6, 0, 1)
+  const bobY = hoverW * groundFade * (0.06 * Math.sin(t * 2.05 + 0.4) + 0.028 * Math.sin(t * 3.3 + 1.2))
+  const swayX = hoverW * groundFade * 0.055 * Math.sin(t * 1.32 + 0.5)
+  const swayZ = hoverW * groundFade * 0.045 * Math.cos(t * 1.14 + 0.9)
+  const landFrac = landing ? clampNum((t - playbackModel.landingStart) / Math.max(1, playbackModel.duration - playbackModel.landingStart), 0, 1) : 0
+  const takeFrac = takeoff ? clampNum(t / Math.max(1, playbackModel.takeoffEnd), 0, 1) : 1
+  const rpmT = landing
+    ? 0.88 - 0.42 * landFrac
+    : takeoff
+      ? 0.56 + 0.32 * takeFrac
+      : hovering ? 0.8 : 0.86 + 0.12 * Math.min(1, speedH / 12)
+
+  if (snapFlight) {
+    replayFlight.yaw = yawT
+    replayFlight.pitch = pitchT
+    replayFlight.roll = rollT
+    replayFlight.rotorRpm = rpmT
+    replayFlight.camHeading = hovering ? yawT + 0.35 : yawT
+    replayFlight.initialized = true
+  } else {
+    replayFlight.yaw = dampAngle(replayFlight.yaw, yawT, 4.2, dtEff)
+    replayFlight.pitch = damp(replayFlight.pitch, pitchT, 6.2, dtEff)
+    replayFlight.roll = damp(replayFlight.roll, rollT, 5.2, dtEff)
+    replayFlight.rotorRpm = damp(replayFlight.rotorRpm, rpmT, 2.2, dtEff)
+    replayFlight.camHeading = hovering
+      ? replayFlight.camHeading + 0.14 * dtEff
+      : dampAngle(replayFlight.camHeading, yawT, 1.9, dtEff)
+  }
 
   if (droneGroup) {
-    droneGroup.position.set(sample.x, sample.y + DRONE_Y_OFFSET, sample.z)
-    const yaw = Math.atan2(sample.heading.x, sample.heading.z)
-    if (snap || replaySnapCam) {
-      droneGroup.rotation.y = yaw
-    } else {
-      let d = yaw - droneGroup.rotation.y
-      while (d > Math.PI) d -= Math.PI * 2
-      while (d < -Math.PI) d += Math.PI * 2
-      droneGroup.rotation.y += d * Math.min(1, dt * 6)
-    }
+    droneGroup.position.set(f.x + swayX, f.y + DRONE_Y_OFFSET + bobY, f.z + swayZ)
+    droneGroup.rotation.set(replayFlight.pitch, replayFlight.yaw, replayFlight.roll)
   }
-  if (replay.playing && droneRotors.length) {
-    for (const r of droneRotors) r.rotation.y += dt * 44
+  if (droneRig) {
+    animateQuadrotor(droneRig, replay.playing ? dtEff : 0, {
+      playing: replay.playing,
+      rpm: replayFlight.rotorRpm,
+      pitch: replayFlight.pitch,
+      roll: replayFlight.roll,
+      time: t,
+    })
+  }
+  if (dust) {
+    const endedNow = t >= playbackModel.duration - 0.001
+    dust.update(replay.playing || endedNow ? dtEff : 0, {
+      active: true,
+      playing: replay.playing,
+      x: f.x,
+      y: terrainAt(f.x, f.z) + 0.2,
+      z: f.z,
+      agl,
+      verticalSpeed: f.verticalSpeed,
+      phase,
+    })
   }
   if (droneTrail) {
     // only a recent wake in the close-up 3D view; the full route lives in the
     // mini-map / top view. Drawing from the ground take-off in a chase camera
     // turns the vertical leg into a huge distracting diagonal.
     const n = playbackModel.points.length
-    const endIdx = Math.min(n, sample.index + 2)
-    const back = sampleAt(playbackModel, Math.max(0, t - 3))
+    const endIdx = Math.min(n, f.index + 2)
+    const back = sampleFlightAt(playbackModel, Math.max(0, t - 3))
     const startIdx = Math.min(back.index, Math.max(0, endIdx - 2))
     droneTrail.geometry.setDrawRange(startIdx, Math.max(0, endIdx - startIdx))
   }
-  syncReplayBirds(t)
+  syncReplayBirds(t, { dt: dtEff, snap: snapFlight })
 
   if (replay.auto && replayCues.length) {
     const cue = cueAt(replayCues, t)
     if (cue && replay.view !== cue.view) replay.view = cue.view
   }
 
-  const pose = chasePose(sample)
-  if (snap || replaySnapCam) {
+  // ---- chase camera / FOV ------------------------------------------------
+  const pose = chasePose(f, { agl, hovering, takeoff, landing, t, speedH })
+  const fovT = landing ? 40.5 : hovering ? 39.5 : 40 + Math.min(9.5, speedH * 0.95)
+  if (snapFlight) {
     camera.position.set(pose.camX, pose.camY, pose.camZ)
     camLook.set(pose.lx, pose.ly, pose.lz)
+    replayCamFov = fovT
     replaySnapCam = false
-  } else if (dt > 0) {
-    const k = 1 - Math.exp(-dt * 2.4)
+  } else if (dtEff > 0) {
+    const k = 1 - Math.exp(-dtEff * 3.2)
+    const ky = 1 - Math.exp(-dtEff * 4.8)
     camera.position.x += (pose.camX - camera.position.x) * k
-    camera.position.y += (pose.camY - camera.position.y) * k
+    camera.position.y += (pose.camY - camera.position.y) * ky
     camera.position.z += (pose.camZ - camera.position.z) * k
-    const kl = 1 - Math.exp(-dt * 4.6)
+    camera.position.y = Math.max(camera.position.y, cameraClearY(camera.position.x, camera.position.z, terrainAt(camera.position.x, camera.position.z) + 4.5))
+    const kl = 1 - Math.exp(-dtEff * 5.6)
     camLook.x += (pose.lx - camLook.x) * kl
     camLook.y += (pose.ly - camLook.y) * kl
     camLook.z += (pose.lz - camLook.z) * kl
+    replayCamFov = damp(replayCamFov, fovT, 1.6, dtEff)
+  }
+  if (Math.abs(camera.fov - replayCamFov) > 0.01) {
+    camera.fov = replayCamFov
+    camera.updateProjectionMatrix()
   }
   camera.lookAt(camLook)
 
@@ -1564,10 +1815,10 @@ function applyReplayFrame(dt, snap = false, forceUi = false) {
   if (forceUi || now - replayLastUi > 65) {
     replayLastUi = now
     playT.value = t
-    playSample.value = { ...sample }
-    replayBirds.value = birdsAt(data.value, t).map((b) => ({ x: b.x, z: b.z }))
-    replayAgl.value = Math.max(0, sample.y - terrainAt(sample.x, sample.z))
-    const phase = playbackPhaseAt(playbackModel, t)
+    playSample.value = { x: f.x, y: f.y, z: f.z, heading: f.heading, t, speed: f.speed }
+    replayBirds.value = (birdMotion ? birdMotion.at(t) : birdsAt(data.value, t)).map((b) => ({ x: b.x, z: b.z, vx: b.vx || 0, vz: b.vz || 0 }))
+    replayAgl.value = Math.max(0, agl + (bobY || 0))
+    replaySpeed.value = f.speed
     replayBehavior.value =
       phase === 'TAKEOFF' ? '起飞'
         : phase === 'LANDING' ? '降落'
@@ -1761,11 +2012,23 @@ function startReplay({ t = 0, playing = true, view = null, preserveSaved = false
   if (replay.active) stopReplay()
   playbackModel = buildPlayback(data.value)
   if (!playbackModel.points.length || playbackModel.duration <= 0) return
+  if (!birdMotion && data.value?.birds?.length) {
+    ensureBirdMotion(data.value)
+    if (birdMotion) {
+      for (const obj of birdObjects) {
+        const sp = birdMotion.spawnPosition(obj.bird.id)
+        if (sp) { obj.group.position.set(sp.x, sp.y, sp.z) }
+      }
+    }
+  }
   replay.duration = playbackModel.duration
   replayCues = buildCues(playbackModel)
   const startT = Math.min(Math.max(Number(t) || 0, 0), replay.duration)
   replayTime = startT
   replay.speed = 1
+  replayFlight.initialized = false
+  replayFlight.camHeading = 0
+  replayCamFov = 42
   replay.auto = !view && !REDUCED_MOTION
   replay.view = view || (replay.auto ? (cueAt(replayCues, startT)?.view ?? 'chase') : 'chase')
   replay.playing = playing && startT < replay.duration - 0.01
@@ -1783,6 +2046,7 @@ function startReplay({ t = 0, playing = true, view = null, preserveSaved = false
   replay.active = true
   buildReplayTrail()
   if (pathGroup) pathGroup.visible = false
+  if (sceneDecor) sceneDecor.visible = false
   if (searchGroup) searchGroup.visible = false
   if (directGroup) directGroup.visible = false
   if (markerGroup) markerGroup.visible = false
@@ -1814,6 +2078,11 @@ function stopReplay() {
   viewMode.value = savedViewMode || 'global'
   playSample.value = null
   replayBirds.value = []
+  replaySpeed.value = 0
+  if (dust) dust.reset()
+  if (sceneDecor) sceneDecor.visible = true
+  replayFlight.initialized = false
+  replaySnapCam = true
   markShadowsDirty()
 }
 
@@ -1826,6 +2095,7 @@ function toggleReplayPlay() {
   if (replayTime >= replay.duration - 0.02) {
     replayTime = 0
     replaySnapCam = true
+    replayFlight.initialized = false
     if (replay.auto && replayCues.length) {
       const cue = cueAt(replayCues, 0)
       if (cue) replay.view = cue.view
@@ -1840,6 +2110,7 @@ function seekReplay(t) {
   replayTime = Math.min(Math.max(Number(t) || 0, 0), playbackModel.duration)
   replay.playing = false
   replaySnapCam = true
+  replayFlight.initialized = false
   if (replay.auto && replayCues.length) {
     const cue = cueAt(replayCues, replayTime)
     if (cue) replay.view = cue.view
@@ -1886,6 +2157,7 @@ function renderResult(json) {
   buildTrees(json.trees)
   buildBuildings(json.buildings)
   buildNFZ(json.nfz)
+  ensureBirdMotion(json)
   buildBirds(json.birds)
   buildPath(json.path)
   buildTrajectory(json.timeline, json.decision?.segments)
@@ -2540,8 +2812,17 @@ input[type="checkbox"] { accent-color: #0b9b93; }
 .replay-overlay {
   position: absolute; inset: 0; z-index: 6;
   background: #f5f9fc;
-  animation: replayFade 0.28s ease;
 }
+.rv-fade-enter-active,
+.rv-fade-leave-active {
+  transition: opacity 0.44s ease, transform 0.44s ease;
+}
+.rv-fade-enter-from,
+.rv-fade-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.985);
+}
+.rv-fade-leave-active { pointer-events: none; }
 .replay-overlay :deep(.topview),
 .replay-overlay :deep(.profile) { width: 100%; height: 100%; }
 .replay-overlay.replay-top { padding: 68px 22px 88px; }
@@ -2556,6 +2837,10 @@ input[type="checkbox"] { accent-color: #0b9b93; }
   transition: 0.14s;
 }
 .replay-mini:hover { border-color: #0b9b93; }
+.replay-mini.rv-fade-enter-active,
+.replay-mini.rv-fade-leave-active {
+  transition: opacity 0.44s ease, transform 0.44s ease;
+}
 .replay-mini :deep(.topview) { width: 100%; height: 100%; }
 .replay-bar {
   position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);

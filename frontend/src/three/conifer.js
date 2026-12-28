@@ -35,6 +35,32 @@ function mulberry32(seed) {
   }
 }
 
+// Shared clock for a very subtle wind sway in the conifer canopy. The whole
+// crown moves a few tens of centimetres in the breeze; trunks stay planted.
+export const windClock = { value: 0 }
+export function setWindTime(seconds) {
+  windClock.value = seconds
+}
+
+function addWindSway(mat, strength, key) {
+  if (strength <= 0) return
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWindTime = windClock
+    shader.vertexShader = 'uniform float uWindTime;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+      #ifdef USE_INSTANCING
+        vec3 windTree = instanceMatrix[3].xyz;
+        float windH = clamp(transformed.y / 3.2, 0.0, 1.0);
+        float windPhase = uWindTime * 1.35 + windTree.x * 0.06 + windTree.z * 0.045;
+        transformed.x += sin(windPhase) * ${strength.toFixed(4)} * windH * windH;
+        transformed.z += cos(windPhase * 0.83 + 0.7) * ${(strength * 0.65).toFixed(4)} * windH * windH;
+      #endif`,
+    )
+  }
+  mat.customProgramCacheKey = () => 'conifer-wind-' + key
+}
+
 function rr(rng, a, b) {
   return a + (b - a) * rng()
 }
@@ -190,25 +216,35 @@ export function buildConiferForest(trees, assets) {
   if (!trees || !trees.length || !assets?.boughs?.length || !assets?.bark) return group
 
   const boughMats = assets.boughs.map(
-    (tex) =>
-      new THREE.MeshLambertMaterial({
+    (tex, i) => {
+      const mat = new THREE.MeshLambertMaterial({
         map: tex,
         alphaTest: 0.36,
         alphaToCoverage: true,
         transparent: false,
         side: THREE.DoubleSide,
-      }),
+      })
+      addWindSway(mat, 0.06, `b${i}`)
+      return mat
+    },
   )
   const depthMats = assets.boughs.map(
-    (tex) =>
-      new THREE.MeshDepthMaterial({
+    (tex, i) => {
+      const mat = new THREE.MeshDepthMaterial({
         depthPacking: THREE.RGBADepthPacking,
         map: tex,
         alphaTest: 0.36,
         side: THREE.DoubleSide,
-      }),
+      })
+      // Depth material stays un-swayed: shadows refresh at ~11 Hz and the
+      // 0.3 m canopy motion is imperceptible in the cast shadow, while
+      // skipping two extra trig ops per vertex in the shadow pass is a large
+      // frame-time saving in dense forest shots.
+      return mat
+    },
   )
   const coreMat = new THREE.MeshLambertMaterial({ vertexColors: true })
+  addWindSway(coreMat, 0.045, 'core')
   const barkMat = new THREE.MeshLambertMaterial({ map: assets.bark })
   const trunkGeo = buildTrunkGeometry()
   const dummy = new THREE.Object3D()

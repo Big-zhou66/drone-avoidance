@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-**M1 · 算法核心 + 现实约束层（v4.7）** — `backend/app/engine/` 已可用：地形 / 障碍 / A* / APF / 决策 / 指标 / 动力学 / 电池 / 风场 / 起降 / 禁飞区 / 感知受限 / 失效保护，单元测试 19 项通过；控制台三视图、2D A* 实验室、飞行回放 Demo、v4.4 程序化 3D 针叶林、v4.5「搜索 → 回溯 → 平滑 → 回放」算法过程演示、v4.6 全站明亮主题与 v4.7 本机缓存/状态恢复修复已上线。
+**M1 · 算法核心 + 现实约束层（v4.8）** — `backend/app/engine/` 已可用：地形 / 障碍 / A* / APF / 决策 / 指标 / 动力学 / 电池 / 风场 / 起降 / 禁飞区 / 感知受限 / 失效保护，单元测试 19 项通过；控制台三视图、2D A* 实验室、飞行回放 Demo、v4.4 程序化 3D 针叶林、v4.5「搜索 → 回溯 → 平滑 → 回放」算法过程演示、v4.6 全站明亮主题、v4.7 本机缓存/状态恢复与 v4.8 写实飞行回放/飞鸟防穿模已上线。
 
 ## 目录结构
 
@@ -38,12 +38,15 @@ drone-avoidance/
 │  └─ Dockerfile
 ├─ frontend/                 # Vue3 + Vite 前端
 │  ├─ src/{main.js,App.vue,router,views}
-│  ├─ src/replay/playback.js  # 回放纯函数模型（7 tests）
-│  ├─ src/three/conifer.js    # 程序化 3D 针叶树（4 变体 InstancedMesh）
+│  ├─ src/replay/playback.js  # 回放纯函数模型（PCHIP 平滑飞行 + cue/悬停窗口；11 tests）
+│  ├─ src/replay/birdMotion.js # 回放飞鸟视觉航迹（地形/树/建筑/无人机/鸟-鸟避让 + 悬停掠近；10 tests）
+│  ├─ src/three/quadrotor.js  # 程序化高细节四旋翼（机身/桨/云台/起落架/LED/桨盘模糊）
+│  ├─ src/three/dust.js       # 起降旋翼扬尘粒子
+│  ├─ src/three/conifer.js    # 程序化 3D 针叶树（4 变体 InstancedMesh + 风摆）
 │  ├─ src/three/planTrace.js  # 规划过程可视化（搜索树/扩展波/回溯线/当前节点）
 │  ├─ src/three/terrainSurface.js # 高山地表纹理 + 细节 bump + 平滑网格
 │  ├─ src/three/buildings.js  # 木屋 / 石塔 / 谷仓三类村落建筑
-│  ├─ src/three/birds.js      # 可扇翼飞鸟剪影
+│  ├─ src/three/birds.js      # 写实飞鸟（鹰/金雕/红隼/渡鸦 4 变体，分层飞羽/自然配色）
 │  ├─ src/three/sky.js        # 1024×512 全景天空（云层/太阳/地平线雾）
 │  ├─ public/models/{boulder_01,tree_foliage}
 │  ├─ package.json
@@ -123,14 +126,14 @@ npm run test:playback
 ## 飞行回放 Demo（v4.3）
 
 - **流程**：规划成功（`outcome=COMPLETE`）后默认先进入 v4.5 规划过程（约 7.7 s：搜索 5.2 s → 回溯 1.5 s → 平滑 1.0 s），再自动进入专注回放；规划过程中可点“跳过”立即进入回放。若规划成功但任务不可回放（`2.5D 对照` 的 HOVER/RETURN、低电量返航等），同样先播规划过程，结束后回到静态结果与失败/悬停结论；`?replay=0` 静态模式不播规划；失败、返航保护、刷新恢复历史结果都不自动播放回放；右侧“回放”按钮可手动重放。
-- **单时间轴**：`src/replay/playback.js` 由 `timeline`、`decision.segments`、`dynamic.hover_log`、`birds` 推导位置/朝向/阶段/行为/镜头 cue；无额外后端接口。
-- **镜头**：`top` 起飞全景 → `chase` 后上方跟随 → 悬停避让期间自动切 `top`（看无人机与鸟的相对位置）→ 中段 `profile` → 降落 `chase`；相邻镜头合并，中间段不短于 2 s，悬停段优先于剖面。
-- **飞行表现**：无人机从地面起飞、沿真实时间轴飞行、悬停等待、垂直降落；飞鸟按 `spawn_t + v·t` 移动；近景只画最近 3 s 尾迹，完整航线由迷你俯视地图承担；悬停/附近山体时相机自动抬高。
+- **单时间轴**：`src/replay/playback.js` 由 `timeline`、`decision.segments`、`dynamic.hover_log`、`birds` 推导位置/朝向/阶段/行为/镜头 cue；无额外后端接口。v4.8 起另提供 `sampleFlightAt`（PCHIP 平滑位置/速度/加速度/偏航角速度）与真实悬停窗口解析；`birdMotion.js` 在回放层生成避障飞鸟航迹。
+- **镜头**：`top` 起飞全景 → `chase` 后上方跟随 → 悬停避让期间自动切 `top`（看无人机与鸟的相对位置）→ 中段 `profile` → 降落 `chase`；相邻镜头合并，中间段不短于 2 s，悬停段优先于剖面。v4.8 加入弹簧跟随、悬停慢速环绕、起降低机位、树冠/地形避让与覆盖层淡入淡出。
+- **飞行表现**：无人机从地面起飞、沿真实时间轴飞行、悬停等待、垂直降落；v4.8 起姿态随前飞/转向/爬升倾斜、悬停微动、桨速收放/桨盘模糊、云台稳像、起降扬尘、树冠风摆；近景只画最近 3 s 尾迹，完整航线由迷你俯视地图承担；悬停/附近山体时相机自动抬高。
 - **控制条**：播放/暂停、进度拖动、`0.5× / 1× / 2×`（默认 1× 真实时间）、自动导播/手动 3D·俯视·剖面、退出回放；回放中 `data-replay-state / view / auto` 可机读。
 - **确定性参数**：`?replay=0` 静态控制台（不播规划过程）；`?planning=0` 跳过规划过程直接自动回放；`?t=22&play=0` 冻结到 22 s（跳过规划过程）；`?rview=chase|top|profile` 固定手动视角（跳过规划过程）；`?view=top` 保持静态俯视。规划过程另暴露 `data-plan-state=search|backtrace|smooth|idle`。
 - **口径修正**：`decision.segments` 现在使用真实飞行时间（不再按 0.8 s/点估算），因此分段终点与 `flight_time` 一致；回放 HUD 的“悬停”只来自真实 `hover_log`，低净空决策 HOVER 但实际仍在飞的段显示为“绕行”。
-- **Demo 限制**：四旋翼为程序化示意模型（并非真实机型）；树为风格化 3D 针叶树（近看枝片为 alpha 卡片，非照片级）；`RETURN` 仍不模拟返航航迹；不做视频导出；规划过程为**采样回放**（3D A* 600 点搜索树、2.5D 800 点，HUD 的“扩展”按采样进度插值），不是逐步真实耗时日志。
-- **测试**：`frontend/src/replay/playback.test.js` 覆盖插值、悬停保持、阶段、cue 覆盖/避让、短任务、飞鸟出生、HUD 悬停/绕行口径；`npm run test:playback` 7 项通过。v4.5 新增规划过程 CDP smoke（13 项：阶段顺序、HUD、自动衔接、跳过、`?planning=0`）与 2.5D/低电量规划 smoke（6 项），配合自动回放 6 项、交互 11 项、结束重播 1 项全部通过。
+- **Demo 限制**：四旋翼为程序化高细节示意模型（v4.8 升级，并非真实机型）；树为风格化 3D 针叶树（近看枝片为 alpha 卡片，非照片级）；飞鸟视觉航迹为回放表现层（后端风险仍按标称匀速轨迹）；`RETURN` 仍不模拟返航航迹；不做视频导出；规划过程为**采样回放**（3D A* 600 点搜索树、2.5D 800 点，HUD 的“扩展”按采样进度插值），不是逐步真实耗时日志。
+- **测试**：`frontend/src/replay/playback.test.js` 覆盖插值、悬停保持、阶段、cue 覆盖/避让、短任务、飞鸟出生、平滑飞行采样、真实悬停窗口；`npm run test:playback` 11 项通过；`birdMotion.test.js` 10 项通过。v4.5 新增规划过程 CDP smoke（13 项：阶段顺序、HUD、自动衔接、跳过、`?planning=0`）与 2.5D/低电量规划 smoke（6 项），配合自动回放 6 项、交互 11 项（v4.8 中段 seek 改到 60 s）、结束重播 1 项全部通过。
 
 ## 树木建模（v4.4）
 
@@ -159,8 +162,8 @@ npm run test:playback
 - **天空与光照**：`src/three/sky.js` 生成 1024×512 全景天空（天顶深蓝、地平线亮蓝、受光云层、太阳光晕），并补上地平线以下的蓝灰远景雾色（俯拍镜头看到的是这一带）；雾色与地平线协调；`ACESFilmic` 曝光 1.06；阴影改用 `PCFShadowMap` + 2048 贴图（避免 r187 已移除的 `PCFSoftShadowMap` 警告）。
 - **清晰度**：渲染内部分辨率下限从 1× 提到 **1.5×**（最高 2.4×），即 1600×1000 窗口按 2400×1500 渲染再降采样，显著改善针叶、阴影和细线边缘；仍保持 WebGL MSAA；枝卡 1024×512、树皮 512×1024、各向异性 8×、alpha-to-coverage。
 - **性能**：太阳与阴影相机固定，因此开启**阴影贴图缓存**（`shadowMap.autoUpdate=false`）：只在场景重建（含纹理异步加载后的树/石重建）与回放播放中约 11 Hz 刷新无人机/飞鸟动态阴影，静态/暂停帧复用缓存；这是把回放从约 25–30 fps 提到 35–45 fps 的关键。HUD/迷你地图更新降到 15 Hz，减少整页重渲染；1600×1000 headless GPU 下自动回放约 35–40 fps、冻结近景约 40 fps（多次测量在 30–60 fps 波动，随镜头林木密度与 GPU 状态变化）。若需更高帧率可降低 `renderScale`、阴影贴图或 `trees` 数量。
-- **实拍**：v4.6 已按明亮主题重拍全套截图——`planning_*.png`、`home_check.png`、`lab_check.png`、`console_check.png`、`console_tall_check.png`、`console_fail_check.png`、`console_perception_ok/fail.png`、`console_top_check.png`、`replay_climb.png`、`replay_chase.png`、`replay_landing.png`、`replay_mid.png`、`replay_top.png`、`replay_hover_top.png`、`replay_profile.png`（2D 俯视/剖面与 A* 实验室画布同步改为浅色；`lab_check.png` 于 v4.7 随本机保存提示与障碍格统计重拍）。
-- **已知限制**：程序化纹理与建筑仍是风格化写实，不是摄影测量/DEM 正射影像；天空为背景贴图，不参与环境光照/反射；未做草地/灌木实例、体积云、风摆或后处理泛光；建筑为贴合碰撞圆柱的视觉模型，不改变后端障碍几何。
+- **实拍**：v4.6 已按明亮主题重拍全套截图——`planning_*.png`、`home_check.png`、`lab_check.png`、`console_check.png`、`console_tall_check.png`、`console_fail_check.png`、`console_perception_ok/fail.png`、`console_top_check.png`、`replay_climb.png`、`replay_chase.png`、`replay_landing.png`、`replay_mid.png`、`replay_top.png`、`replay_hover_top.png`、`replay_profile.png`（2D 俯视/剖面与 A* 实验室画布同步改为浅色；`lab_check.png` 于 v4.7 随本机保存提示与障碍格统计重拍；v4.8 重拍 `replay_top/chase/climb/mid/landing/profile/hover_top.png` 与 `console_check.png`、`console_fail_check.png`，并新增 `replay_hover_chase.png`（悬停中鸟侧掠）与 `replay_hover_raven.png`）。
+- **已知限制**：程序化纹理与建筑仍是风格化写实，不是摄影测量/DEM 正射影像；天空为背景贴图，不参与环境光照/反射；未做草地/灌木实例、体积云或后处理泛光（树冠仅轻微风摆）；建筑为贴合碰撞圆柱的视觉模型，不改变后端障碍几何。
 
 ## 明亮主题（v4.6）
 
@@ -180,6 +183,22 @@ npm run test:playback
 - **首页**：`/api/health` 改为 `cache: 'no-store'`，并在窗口重新聚焦/标签页可见时刷新，避免后端停掉后仍显示缓存中的“运行中”。
 - **说明**：以上均为浏览器本机缓存（每个浏览器/配置独立；清除站点数据、无痕窗口或换设备不会同步）。Lab 地图与 Console 缓存均只存本机，不写入仓库/后端数据库。
 - **验证**：`cache_smoke.mjs`（CDP）31/31：自绘地图刷新/路由切换恢复、随机地图两次不同且可达、损坏缓存回落、控制台缓存恢复/非法缓存拒绝/旧 key 清理/清除缓存、无页面 JS 错误；原有 planning/2D/auto/replay/end/FPS 烟测与构建、回放 7 tests 全部通过。
+
+## 飞行回放真实感与飞鸟防穿模（v4.8）
+
+- **问题定位**：旧回放按时间线性插值 + 固定后上方相机，姿态只有偏航 → 过采样点像“折线推进”、机体僵硬；旧四旋翼是方盒 + 静态十字桨；飞鸟直接按后端标称直线渲染且旧模型约 5 m 荧光粉红翼展，默认种子下鸟 1 出生在地下 21.6 m、鸟 2/3/4 穿山 21–42 m、鸟 2/4 穿树冠约 6 m；`hover_log.t_hover` 是“插入当时”的时间，前序悬停会把后续悬停整体后移 6–12 s，导致自动导演/ HUD 与真实悬停错位（默认实际悬停为 33.20–39.20、45.18–51.18、76.19–82.19，而不是日志里的 33.2/39.18/64.19）。
+- **飞行采样（`playback.js`）**：新增 `sampleFlightAt`：对 `x/y/z` 做保形单调三次 Hermite（PCHIP），过全部航点、C1 连续、悬停平台零速、起降不超调，并解析输出速度/加速度/偏航角速度/航向；原线性 `sampleAt`/`buildCues`/`birdsAt` 与测试口径保留。新增 **真实悬停窗口识别**：从最终 timeline 检测静止平台（相邻同 xyz、dt≥1.2 s）并按时间排序与 `hover_log` 配对，回退原日志时间；`replay_smoke` 的中段剖面 seek 从 50 s（实际为悬停）改到 60 s（巡航/剖面）。
+- **机体与姿态**：新 `src/three/quadrotor.js` 程序化四旋翼——圆角碳纤机身、电池包、锥形机臂、电机座、双叶碳桨 + 径向模糊桨盘、曲面起落架、三轴云台相机（镜头/镀膜环）、GPS  puck、天线、红绿航行灯、腹部信标（约 60 个部件，机头 +Z）；`animateQuadrotor` 驱动桨叶差速旋转/桨盘透明度、云台反向稳像与信标闪烁。
+- **飞行动力学**：`ConsoleView` 由平滑飞行态驱动——前飞/加速低头、转向压坡度、爬升/下降俯仰、速度相关 FOV、悬停微幅上下/横向漂移、起降桨速收放、起降扬尘（`dust.js`）、3 s 渐隐尾迹；相机改为后上方弹簧跟随 + 悬停慢速环绕 + 起飞/降落低机位/贴近树冠时自动抬升 + 地形/树冠/建筑避让；回放隐藏 20 m 标尺/网格/坐标轴等建造辅助；顶视/剖面覆盖层改为 0.44 s 淡入淡出，不再硬切。
+- **飞鸟真实感（`three/birds.js`）**：自然配色写实鸟 4 变体（鵟/金雕/红隼/渡鸦），翼展约 1.8–2.2 m（按鸟微调 0.92–1.13×），分层飞羽 + 深色翼尖 + 指状初级飞羽 + 扇尾 + 收腿 + 钩喙 + 眼；内翼/外翼两段扇动（外翼相位滞后）、滑翔/扇翅交替、转向压坡度、爬升俯仰、尾羽稳定；静态场景安全出生点；回放隐藏调试方向线/标签。单鸟约 9 个 mesh，几何/材质按变体缓存。
+- **飞鸟防穿模（`replay/birdMotion.js`）**：纯 JS 视觉航迹层（不改后端标称直线、风险判定、指标与 `hover_log`）。非悬停鸟沿标称直线平滑抬升/绕行越过地形、树冠、建筑；`hover_log` 对应的鸟在**真实悬停窗口**内从安全出生点侧掠悬停中的无人机（3D 约 7.7 m，目标 7–9 m），出场/入场零速衔接、避开无人机去向与陡坡、同机多鸟扇区错开；安全投影 + 平滑约束地形 ≥4.5 m、树/建筑（水平 ≥r+1.4 或垂直 ≥顶+2.2）、无人机 ≥6.2 m、鸟-鸟 ≥3.2 m；采样 0.1 s，空间网格加速；提供 `verifyBirdMotion` 独立诊断。2D 俯视/迷你地图同步使用该航迹，并在近距（<22 m）画出鸟-机连线与距离（如 `7.5 m`）。
+- **验证**：
+  - 单测：`npm run test:playback` 11/11（新增平滑采样、姿态/速度有界、真实悬停窗口配对）；`node --test src/replay/birdMotion.test.js` 10/10。
+  - 真实 API QA（7 个可回放场景：默认 260/4、开阔 60/2、20 鸟、seed 20260101、seed 20270101、低电量、2.5D 开放；全部 `ok=true`）：默认地形 5.4 m、树/建筑边距超硬要求 0.7 m、无人机 7.30 m、鸟-鸟 16.0 m、悬停掠近 7.73 m、最大速度 9.0 m/s、最大加速度 21.6 m/s²；悬停窗口 33.20–39.20 / 45.18–51.18 / 76.19–82.19；构建约 50–250 ms（默认约 150 ms）。
+  - CDP：规划 13/13、2.5D/低电 6/6、回放交互 11/11、自动回放 6/6、结束重播 1/1；回放 FPS（1600×1000 headless GPU）：开场/顶视 60.4、起飞跟拍 34.3、密林巡航 41.0、降落 39.0（顶视/剖面覆盖时 3D 降到 1.0× 并暂停阴影刷新，切回 3D 恢复 1.5×）；`cache_smoke` 31/31 无页面 JS 错误。
+  - 实拍重拍：`replay_top/chase/climb/mid/landing/profile/hover_top.png`，新增 `replay_hover_chase.png`（悬停中鸟侧掠）与 `replay_hover_raven.png`；`console_check.png`、`console_fail_check.png` 同批重拍。
+- **限制**：飞鸟视觉航迹是回放表现层，后端风险/悬停判定仍按标称匀速直线（因此“悬停有视觉原因”来自前端掠近重构，不改变指标）；2.5D RETURN/260 树的不可回放静态场景仍有极少数山脊+树冠边缘垂直折点（几何/悬停 0 违规）；四旋翼仍为程序化高细节模型而非真实机型；`hover_log` 原始时间戳语义保持不变（回放层校正）。
+- **互补说明**：`v4.7` 的缓存/地图持久化与 v4.8 回放层互不依赖；清除本机缓存后重跑仍可复现同样回放。
 
 ## 启动方式
 

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   buildPlayback,
   sampleAt,
+  sampleFlightAt,
   behaviorAt,
   phaseAt,
   buildCues,
@@ -133,4 +134,94 @@ test('birds respect spawn time', () => {
   assert.equal(at6.length, 1)
   assert.equal(at6[0].z, 2)
   assert.equal(birdsAt(res, 31).length, 2)
+})
+
+test('sampleFlightAt passes through waypoints and keeps hover holds still', () => {
+  const res = syntheticResult()
+  const pb = buildPlayback(res)
+  for (const [x, y, z, t] of res.timeline) {
+    const s = sampleFlightAt(pb, t)
+    assert.ok(Math.abs(s.x - x) < 1e-6, `x at ${t}`)
+    assert.ok(Math.abs(s.y - y) < 1e-6, `y at ${t}`)
+    assert.ok(Math.abs(s.z - z) < 1e-6, `z at ${t}`)
+  }
+  for (let t = 6.05; t <= 11.95; t += 0.25) {
+    const s = sampleFlightAt(pb, t)
+    assert.ok(Math.abs(s.x - 10) < 1e-6)
+    assert.ok(Math.abs(s.y - 10) < 1e-6)
+    assert.ok(Math.abs(s.z) < 1e-6)
+    assert.ok(Math.abs(s.speed) < 1e-6)
+  }
+  // Vertical take-off / landing: monotone, no PCHIP overshoot.
+  let prevY = -1
+  for (let t = 0; t <= 2; t += 0.05) {
+    const s = sampleFlightAt(pb, t)
+    assert.ok(s.y >= prevY - 1e-9)
+    assert.ok(s.y <= 10 + 1e-6)
+    prevY = s.y
+  }
+  prevY = 11
+  for (let t = 18; t <= 21; t += 0.05) {
+    const s = sampleFlightAt(pb, t)
+    assert.ok(s.y <= prevY + 1e-9)
+    assert.ok(s.y >= -1e-6)
+    prevY = s.y
+  }
+})
+
+test('sampleFlightAt gives smooth velocity, heading and yaw rate', () => {
+  const res = longResult(122, [])
+  const pb = buildPlayback(res)
+  let prev = sampleFlightAt(pb, 0)
+  for (let t = 0.1; t <= 122; t += 0.1) {
+    const s = sampleFlightAt(pb, t)
+    for (const k of ['x', 'y', 'z', 'vx', 'vy', 'vz', 'ax', 'ay', 'az', 'yaw', 'yawRate', 'speed']) {
+      assert.ok(Number.isFinite(s[k]), `${k} finite at ${t}`)
+    }
+    // No frame-to-frame teleport in the smooth flight sample.
+    assert.ok(Math.hypot(s.x - prev.x, s.y - prev.y, s.z - prev.z) < 3.5, `jump at ${t}`)
+    assert.ok(Math.abs(s.yawRate) < 1.2, `yawRate bounded at ${t}`)
+    assert.ok(Math.hypot(s.heading.x, s.heading.z) > 0.99)
+    prev = s
+  }
+})
+
+test('hover windows follow shifted final timeline (log times are insertion-time)', () => {
+  const res = {
+    timeline: [
+      [0, 0, 0, 0],
+      [0, 10, 0, 2],
+      [10, 10, 0, 10],
+      [10, 10, 0, 16],
+      [20, 10, 0, 24],
+      [20, 10, 0, 30],
+      [20, 0, 0, 34],
+    ],
+    decision: { segments: [[0, 34, 'CRUISE', 'clearance ok']] },
+    // second hover was logged at its insertion time (18) before the first
+    // hover at 10 shifted it by 6 s in the final timeline.
+    dynamic: { hover_log: [{ bird_id: 1, t_hover: 10, duration: 6 }, { bird_id: 2, t_hover: 18, duration: 6 }] },
+  }
+  const pb = buildPlayback(res)
+  assert.equal(pb.hovers.length, 2)
+  assert.equal(pb.hovers[0].bird_id, 1)
+  assert.ok(Math.abs(pb.hovers[0].t_hover - 10) < 1e-6)
+  assert.equal(pb.hovers[1].bird_id, 2)
+  assert.ok(Math.abs(pb.hovers[1].t_hover - 24) < 1e-6)
+  assert.ok(Math.abs(pb.hovers[1].t1 - 30) < 1e-6)
+  assert.equal(behaviorAt(pb, 13), 'HOVER')
+  assert.equal(behaviorAt(pb, 27), 'HOVER')
+  assert.equal(behaviorAt(pb, 20), 'CRUISE')
+  assert.equal(cueAt(buildCues(pb), 27).view, 'top')
+})
+
+test('sampleFlightAt keeps take-off horizontal position fixed', () => {
+  const res = syntheticResult()
+  const pb = buildPlayback(res)
+  for (let t = 0.05; t <= 2; t += 0.1) {
+    const s = sampleFlightAt(pb, t)
+    assert.ok(Math.abs(s.x) < 1e-6)
+    assert.ok(Math.abs(s.z) < 1e-6)
+    assert.ok(s.vy > 0, `climbing during take-off at ${t}`)
+  }
 })

@@ -120,19 +120,6 @@ function draw() {
     ctx.stroke()
   }
 
-  // live birds
-  const bR = Math.max(2.6, size * 0.004)
-  for (const b of props.birdsCurrent || []) {
-    const [px, pz] = toPx(b.x, b.z)
-    ctx.beginPath()
-    ctx.arc(px, pz, bR, 0, Math.PI * 2)
-    ctx.fillStyle = '#d94a5c'
-    ctx.fill()
-    ctx.strokeStyle = '#ffffff'
-    ctx.lineWidth = 1
-    ctx.stroke()
-  }
-
   // start / goal
   const mark = (p, color) => {
     if (!p) return
@@ -180,6 +167,74 @@ function draw() {
     ctx.arc(px, pz, r * 0.42, 0, Math.PI * 2)
     ctx.fillStyle = '#ffffff'
     ctx.fill()
+    ctx.restore()
+  }
+
+  // live birds (drawn on top of the UAV marker so a 7-9 m hover pass is not
+  // hidden under the UAV halo); a dashed tether + distance shows the conflict.
+  const bR = Math.max(3.4, size * 0.0046)
+  const cur = props.current
+  for (const b of props.birdsCurrent || []) {
+    const [px, pz] = toPx(b.x, b.z)
+    let dist = null
+    if (cur) {
+      const [cx2, cz2] = toPx(cur.x, cur.z)
+      dist = Math.hypot(cur.x - b.x, cur.z - b.z)
+      if (dist < 22) {
+        ctx.save()
+        ctx.setLineDash([4, 3])
+        ctx.strokeStyle = 'rgba(190, 64, 80, 0.75)'
+        ctx.lineWidth = 1.2
+        ctx.beginPath()
+        ctx.moveTo(cx2, cz2)
+        ctx.lineTo(px, pz)
+        ctx.stroke()
+        ctx.restore()
+      }
+    }
+    const vx = Number(b.vx) || 0
+    const vz = Number(b.vz) || 0
+    const vn = Math.hypot(vx, vz)
+    ctx.save()
+    ctx.beginPath()
+    ctx.arc(px, pz, bR + 2.2, 0, Math.PI * 2)
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)'
+    ctx.fill()
+    ctx.beginPath()
+    if (vn > 0.3) {
+      // small bird chevron pointing along its velocity
+      const ux = vx / vn
+      const uz = vz / vn
+      const sx = -uz
+      const sz = ux
+      ctx.moveTo(px + ux * bR * 1.8, pz + uz * bR * 1.8)
+      ctx.lineTo(px - ux * bR * 1.1 + sx * bR * 1.15, pz - uz * bR * 1.1 + sz * bR * 1.15)
+      ctx.lineTo(px - ux * bR * 0.45, pz - uz * bR * 0.45)
+      ctx.lineTo(px - ux * bR * 1.1 - sx * bR * 1.15, pz - uz * bR * 1.1 - sz * bR * 1.15)
+      ctx.closePath()
+    } else {
+      ctx.arc(px, pz, bR, 0, Math.PI * 2)
+    }
+    ctx.fillStyle = '#b83a48'
+    ctx.fill()
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = 1.2
+    ctx.stroke()
+    if (dist !== null && dist < 22) {
+      ctx.font = '600 11px ui-monospace, Consolas, monospace'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      const label = `${dist.toFixed(1)} m`
+      const tx = px + 10
+      const ty = pz - 10
+      const tw = ctx.measureText(label).width
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)'
+      ctx.beginPath()
+      ctx.roundRect(tx - 4, ty - 8, tw + 8, 16, 4)
+      ctx.fill()
+      ctx.fillStyle = '#a32f40'
+      ctx.fillText(label, tx, ty)
+    }
     ctx.restore()
   }
 }
