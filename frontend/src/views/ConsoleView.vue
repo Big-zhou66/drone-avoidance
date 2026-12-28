@@ -1850,6 +1850,10 @@ function updateDynamicLabelScale() {
   const k = replayClose ? 0.024 : 0.0115
   const lo = replayClose ? 0.6 : 1.0
   const hi = replayClose ? 6.5 : 4.4
+  // Narrow stages (phone / tablet / drawer layout) need larger world-space
+  // label pills for the same apparent size; desktop stays unchanged.
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1600
+  const boost = vw < 700 ? 1.34 : vw < 1100 ? 1.16 : 1
   const roots = [xrayCtl?.root, directGroup, markerGroup, compareGroup, nfzGroup]
   // Natural bird model labels ("鸟 #1") duplicate the X-ray prediction tags and
   // stack up in the narrow corridor; hide them in X-ray/compare overview. In
@@ -1867,7 +1871,7 @@ function updateDynamicLabelScale() {
       if (!o.userData.baseScale) o.userData.baseScale = [o.scale.x, o.scale.y]
       if (active) {
         const d = camera.position.distanceTo(o.position)
-        const h = clampNum(d * k, lo, hi)
+        const h = clampNum(d * k, lo, hi) * boost
         o.scale.set(h * 4, h, 1)
         o.userData.dynamicLabel = true
       } else if (o.userData.dynamicLabel) {
