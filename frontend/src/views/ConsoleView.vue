@@ -237,7 +237,7 @@
     <aside class="panel right">
       <div class="verdict" v-if="data" :class="verdict?.cls">
         <div class="verdict-head">
-          <span>任务结论</span>
+          <span>任务结论 <em v-if="restoredFromCache" class="cache-tag">本机缓存</em></span>
           <button v-if="canReplay" class="mini replay-open" type="button" aria-label="回放本次任务" @click="startReplay()">回放</button>
         </div>
         <b>{{ verdict?.text }}</b>
@@ -348,6 +348,7 @@
           <div class="hist-meta">净空 {{ fmt(h.clearance, 'm') }} · 路径 {{ fmt(h.path, 'm') }} · 时间 {{ fmt(h.time, 's') }} · 能耗 {{ fmt(h.energy, 'Wh') }} · 电量 {{ fmt(h.battery, '%') }}</div>
           <button class="mini" @click="rerunHistory(h)">重跑</button>
         </div>
+        <button class="mini hist-clear" type="button" @click="clearCache">清除本机缓存</button>
       </details>
     </aside>
 
@@ -452,7 +453,10 @@ const replayViews = [
 
 const history = ref([])
 const HISTORY_KEY = 'uav.console.history.v2'
-const LAST_KEY = 'uav.console.last.v2'
+const LAST_KEY = 'uav.console.last.v3'
+const LAST_SCHEMA = 3
+const LEGACY_LAST_KEYS = ['uav.console.last.v2']
+const restoredFromCache = ref(false)
 
 const DEFAULTS = {
   seed: 20261210, trees: 260, buildings: 8, birds: 4, safety: 5, agl: 12,
@@ -1920,16 +1924,24 @@ function applyParams(params) {
 function loadHistory() {
   try {
     const raw = localStorage.getItem(HISTORY_KEY)
-    if (raw) history.value = JSON.parse(raw)
+    const parsed = raw ? JSON.parse(raw) : []
+    const valid = Array.isArray(parsed)
+      ? parsed.filter((h) => h && h.params && Array.isArray(h.start) && Array.isArray(h.goal) && (h.outcome || h.outcomeLabel))
+      : []
+    history.value = valid.slice(0, 8)
+    if (Array.isArray(parsed) && valid.length !== parsed.length) {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(history.value))
+    }
   } catch {
     history.value = []
+    try { localStorage.removeItem(HISTORY_KEY) } catch {}
   }
 }
 
 function pushHistory(json, params, s, g) {
   const m = json.metrics || {}
   history.value.unshift({
-    time: new Date().toLocaleString('zh-CN', { hour12: false }),
+    savedAt: new Date().toLocaleString('zh-CN', { hour12: false }),
     seed: json.seed,
     planner: json.planner === '3d' ? '3D A*' : '2.5D+APF',
     outcome: json.outcome,
@@ -1949,34 +1961,83 @@ function pushHistory(json, params, s, g) {
   } catch {}
 }
 
+function validCachedResult(r) {
+  return !!(r && typeof r === 'object' && r.metrics && r.plan
+    && r.terrain && Array.isArray(r.terrain.heights) && r.terrain.heights.length
+    && Array.isArray(r.trees) && Array.isArray(r.buildings) && Array.isArray(r.birds) && Array.isArray(r.nfz)
+    && Array.isArray(r.path) && Array.isArray(r.timeline) && r.search && typeof r.search === 'object')
+}
+
+function resetConsoleState() {
+  Object.assign(form, DEFAULTS)
+  form.nfz = DEFAULT_NFZ()
+  start.value = null
+  goal.value = null
+  data.value = null
+}
+
 function saveLast(json) {
   try {
     localStorage.setItem(LAST_KEY, JSON.stringify({
-      form: snapshotForm(), start: start.value, goal: goal.value, result: json,
+      v: LAST_SCHEMA,
+      savedAt: Date.now(),
+      form: snapshotForm(),
+      start: start.value,
+      goal: goal.value,
+      result: json,
     }))
-  } catch {}
+  } catch {
+    // Quota exceeded / storage disabled: keep running, just skip this cache write.
+  }
 }
 
 function restoreLast() {
+  let saved = null
   try {
     const raw = localStorage.getItem(LAST_KEY)
     if (!raw) return false
-    const saved = JSON.parse(raw)
-    if (!saved?.result) return false
+    saved = JSON.parse(raw)
+    if (!saved || saved.v !== LAST_SCHEMA || !saved.form || !validCachedResult(saved.result)) {
+      localStorage.removeItem(LAST_KEY)
+      return false
+    }
+    const s = Array.isArray(saved.start) ? saved.start.map(Number) : saved.result.start
+    const g = Array.isArray(saved.goal) ? saved.goal.map(Number) : saved.result.goal
+    if (!Array.isArray(s) || !Array.isArray(g) || s.length < 2 || g.length < 2) {
+      localStorage.removeItem(LAST_KEY)
+      return false
+    }
     applyParams(saved.form)
-    start.value = saved.start
-    goal.value = saved.goal
+    start.value = s
+    goal.value = g
     data.value = saved.result
     renderResult(saved.result)
+    restoredFromCache.value = true
     return true
   } catch {
+    try { localStorage.removeItem(LAST_KEY) } catch {}
+    resetConsoleState()
+    restoredFromCache.value = false
     return false
   }
+}
+
+function clearCache() {
+  if (!window.confirm('清除本机保存的上次结果、历史记录和缓存？')) return
+  try {
+    localStorage.removeItem(LAST_KEY)
+    localStorage.removeItem(HISTORY_KEY)
+    for (const k of LEGACY_LAST_KEYS) localStorage.removeItem(k)
+  } catch {}
+  history.value = []
+  restoredFromCache.value = false
+  runPlan()
 }
 
 async function runPlan() {
   loading.value = true
   error.value = ''
+  restoredFromCache.value = false
   if (planning.active) cancelPlanning()
   if (replay.active) stopReplay()
   try {
@@ -1999,6 +2060,7 @@ async function runPlan() {
     const params = snapshotForm()
     const res = await fetch('/api/plan', {
       method: 'POST',
+      cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     })
@@ -2076,6 +2138,7 @@ watch(pickMode, (v) => {
 onMounted(() => {
   initScene()
   loadHistory()
+  try { for (const k of LEGACY_LAST_KEYS) localStorage.removeItem(k) } catch {}
   const qp = new URLSearchParams(location.search)
   const hasOverride = ['preset', 'seed', 'trees', 'buildings', 'birds', 'safety', 'agl', 'planner', 'wind', 'windDir', 'battery', 'perception', 'nfzOn', 'replay', 'planning', 't', 'play', 'rview']
     .some((k) => qp.has(k))
@@ -2402,6 +2465,10 @@ input[type="checkbox"] { accent-color: #0b9b93; }
 .verdict.warn b { color: #a56808; }
 .verdict-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
 .verdict-head span { display: inline; margin: 0; font-size: 11px; color: #6c8292; letter-spacing: 1px; }
+.cache-tag {
+  display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px;
+  background: #e4f6f4; color: #08736d; font-size: 10px; font-style: normal; letter-spacing: 0;
+}
 .verdict-head .replay-open { padding: 2px 8px; }
 
 .dyn-sub { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
@@ -2426,6 +2493,7 @@ input[type="checkbox"] { accent-color: #0b9b93; }
 .hist-main b.ok { color: #087b62; }
 .hist-main b.bad { color: #c04444; }
 .hist-meta { flex: 1; font-size: 10px; color: #7b8f9d; }
+.hist-clear { margin-top: 8px; }
 .legend { gap: 14px; }
 
 /* ---- planning process --------------------------------------------------- */

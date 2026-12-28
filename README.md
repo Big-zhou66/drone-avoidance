@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-**M1 · 算法核心 + 现实约束层（v4.6）** — `backend/app/engine/` 已可用：地形 / 障碍 / A* / APF / 决策 / 指标 / 动力学 / 电池 / 风场 / 起降 / 禁飞区 / 感知受限 / 失效保护，单元测试 19 项通过；控制台三视图、2D A* 实验室、飞行回放 Demo、v4.4 程序化 3D 针叶林、v4.5「搜索 → 回溯 → 平滑 → 回放」算法过程演示与 v4.6 全站明亮主题已上线。
+**M1 · 算法核心 + 现实约束层（v4.7）** — `backend/app/engine/` 已可用：地形 / 障碍 / A* / APF / 决策 / 指标 / 动力学 / 电池 / 风场 / 起降 / 禁飞区 / 感知受限 / 失效保护，单元测试 19 项通过；控制台三视图、2D A* 实验室、飞行回放 Demo、v4.4 程序化 3D 针叶林、v4.5「搜索 → 回溯 → 平滑 → 回放」算法过程演示、v4.6 全站明亮主题与 v4.7 本机缓存/状态恢复修复已上线。
 
 ## 目录结构
 
@@ -159,7 +159,7 @@ npm run test:playback
 - **天空与光照**：`src/three/sky.js` 生成 1024×512 全景天空（天顶深蓝、地平线亮蓝、受光云层、太阳光晕），并补上地平线以下的蓝灰远景雾色（俯拍镜头看到的是这一带）；雾色与地平线协调；`ACESFilmic` 曝光 1.06；阴影改用 `PCFShadowMap` + 2048 贴图（避免 r187 已移除的 `PCFSoftShadowMap` 警告）。
 - **清晰度**：渲染内部分辨率下限从 1× 提到 **1.5×**（最高 2.4×），即 1600×1000 窗口按 2400×1500 渲染再降采样，显著改善针叶、阴影和细线边缘；仍保持 WebGL MSAA；枝卡 1024×512、树皮 512×1024、各向异性 8×、alpha-to-coverage。
 - **性能**：太阳与阴影相机固定，因此开启**阴影贴图缓存**（`shadowMap.autoUpdate=false`）：只在场景重建（含纹理异步加载后的树/石重建）与回放播放中约 11 Hz 刷新无人机/飞鸟动态阴影，静态/暂停帧复用缓存；这是把回放从约 25–30 fps 提到 35–45 fps 的关键。HUD/迷你地图更新降到 15 Hz，减少整页重渲染；1600×1000 headless GPU 下自动回放约 35–40 fps、冻结近景约 40 fps（多次测量在 30–60 fps 波动，随镜头林木密度与 GPU 状态变化）。若需更高帧率可降低 `renderScale`、阴影贴图或 `trees` 数量。
-- **实拍**：v4.6 已按明亮主题重拍全套截图——`planning_*.png`、`home_check.png`、`lab_check.png`、`console_check.png`、`console_tall_check.png`、`console_fail_check.png`、`console_perception_ok/fail.png`、`console_top_check.png`、`replay_climb.png`、`replay_chase.png`、`replay_landing.png`、`replay_mid.png`、`replay_top.png`、`replay_hover_top.png`、`replay_profile.png`（2D 俯视/剖面与 A* 实验室画布同步改为浅色）。
+- **实拍**：v4.6 已按明亮主题重拍全套截图——`planning_*.png`、`home_check.png`、`lab_check.png`、`console_check.png`、`console_tall_check.png`、`console_fail_check.png`、`console_perception_ok/fail.png`、`console_top_check.png`、`replay_climb.png`、`replay_chase.png`、`replay_landing.png`、`replay_mid.png`、`replay_top.png`、`replay_hover_top.png`、`replay_profile.png`（2D 俯视/剖面与 A* 实验室画布同步改为浅色；`lab_check.png` 于 v4.7 随本机保存提示与障碍格统计重拍）。
 - **已知限制**：程序化纹理与建筑仍是风格化写实，不是摄影测量/DEM 正射影像；天空为背景贴图，不参与环境光照/反射；未做草地/灌木实例、体积云、风摆或后处理泛光；建筑为贴合碰撞圆柱的视觉模型，不改变后端障碍几何。
 
 ## 明亮主题（v4.6）
@@ -170,6 +170,16 @@ npm run test:playback
 - **控件细节**：范围滑块改为自定义浅色轨道 + 白边青绿圆点拇指（原生 range 在深色系统主题下会渲染成黑色轨道）；输入框/下拉改浅底 + 青绿聚焦环；`color-scheme: light` + `:focus-visible` 键盘焦点环；首页/实验室主按钮为青绿渐变，次按钮白底细边。
 - **3D 地图标签**：起点/终点/最高点/飞鸟/禁飞区/“直飞会撞”/20 m 标尺由深色卡片换成白色胶囊 + 深色文字（`CanvasTexture` 指定 sRGB，并加同色描边保证缩小后仍可读）；鸟/禁飞区等关键标签文字改用深珊瑚/深绿。
 - **验证**：构建、后端 19 tests、回放 7 tests 与原有 CDP smoke 全部通过（颜色/布局改动不影响状态机与回放逻辑）；`home_check.png`、`lab_check.png`、`console_check.png`、`console_fail_check.png`、`console_top_check.png`、`replay_*.png`、`planning_*.png` 已全部重拍验收。
+
+## 本机缓存与状态恢复（v4.7）
+
+- **2D A* 实验室**：自绘障碍、起点/终点与工具设置自动写入 `localStorage`（`uav.lab.map.v1`）；刷新页面或从首页/控制台切回都会恢复上次地图并自动重跑 A*。面板会显示“地图自动保存在本机…/已恢复上次地图/已自动保存/已生成新地图”状态，并在统计区显示障碍格数。
+- **随机障碍**：不再使用固定种子。每次点击“随机障碍”都用 `crypto.getRandomValues` 重新生成一张地图（密度 13%–24% 随机、保留当前起点/终点、用 BFS 校验可达），因此每点一次都会换一张且不会轻易无解。
+- **缓存容错**：地图缓存带 schema 版本、长度与起点/终点合法性校验；损坏或旧版本会自动丢弃并回落到 U 型默认地图；未修改时刷新不会用 `beforeunload` 回写覆盖外部清空/损坏的缓存（仅 `dirty` 时 flush）。
+- **仿真控制台**：上次结果与参数写入 `uav.console.last.v3`（schema 3，自动清理旧 `.v2`），刷新时恢复并显示“本机缓存”徽标，不自动重播；非法/残缺/损坏缓存会被拒绝并重新规划。历史记录保存在 `uav.console.history.v2`（最多 8 条，校验必要字段，记录 `savedAt` 与飞行时间）。“导出 / 历史”里新增“清除本机缓存”，清空本机历史与上次结果后按当前参数重跑。
+- **首页**：`/api/health` 改为 `cache: 'no-store'`，并在窗口重新聚焦/标签页可见时刷新，避免后端停掉后仍显示缓存中的“运行中”。
+- **说明**：以上均为浏览器本机缓存（每个浏览器/配置独立；清除站点数据、无痕窗口或换设备不会同步）。Lab 地图与 Console 缓存均只存本机，不写入仓库/后端数据库。
+- **验证**：`cache_smoke.mjs`（CDP）31/31：自绘地图刷新/路由切换恢复、随机地图两次不同且可达、损坏缓存回落、控制台缓存恢复/非法缓存拒绝/旧 key 清理/清除缓存、无页面 JS 错误；原有 planning/2D/auto/replay/end/FPS 烟测与构建、回放 7 tests 全部通过。
 
 ## 启动方式
 

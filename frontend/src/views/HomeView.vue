@@ -61,15 +61,19 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 
 const modules = ['3D A*', '2.5D + APF', '动力学', '电池', '风场', '禁飞区', '感知受限', '失效保护']
 const backendOk = ref(false)
 const backendDetail = ref('检测中…')
+let checking = false
 
-onMounted(async () => {
+async function checkHealth() {
+  if (checking) return
+  checking = true
   try {
-    const res = await fetch('/api/health')
+    // no-store: never show a browser-cached "running" state after the API stops/restarts.
+    const res = await fetch('/api/health', { cache: 'no-store' })
     if (!res.ok) throw new Error('HTTP ' + res.status)
     const data = await res.json()
     backendOk.value = data.status === 'ok'
@@ -77,7 +81,24 @@ onMounted(async () => {
   } catch (e) {
     backendOk.value = false
     backendDetail.value = '8000 端口未启动'
+  } finally {
+    checking = false
   }
+}
+
+function onVisible() {
+  if (document.visibilityState === 'visible') checkHealth()
+}
+
+onMounted(() => {
+  checkHealth()
+  window.addEventListener('focus', checkHealth)
+  document.addEventListener('visibilitychange', onVisible)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', checkHealth)
+  document.removeEventListener('visibilitychange', onVisible)
 })
 </script>
 

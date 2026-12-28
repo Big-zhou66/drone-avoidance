@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, reactive, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 
 const COLS = 40
 const ROWS = 26
@@ -19,6 +19,15 @@ const hasRun = ref(false)
 const statusText = ref('未运行')
 
 const stats = reactive({ expanded: 0, open: 0, pathLen: '—', ms: '—' })
+
+// Map persistence: walls + start/goal + tool settings survive refresh / route switch.
+const LAB_KEY = 'uav.lab.map.v1'
+const LAB_SCHEMA = 1
+const hint = ref('地图自动保存在本机；刷新或切换页面后会恢复')
+const wallCount = ref(0)
+let persistTimer = 0
+let dirty = false
+let hydrating = false
 
 const walls = new Uint8Array(COLS * ROWS)
 const cellIndex = (c, r) => r * COLS + c
@@ -235,6 +244,75 @@ function resetSearch() {
 function afterEdit() {
   resetSearch()
   draw()
+  persistNow()
+  hint.value = '已自动保存'
+}
+
+// ---------------------------------------------------------------------------
+// Local persistence (browser cache)
+// ---------------------------------------------------------------------------
+function persistNow() {
+  if (persistTimer) {
+    clearTimeout(persistTimer)
+    persistTimer = 0
+  }
+  try {
+    localStorage.setItem(LAB_KEY, JSON.stringify({
+      v: LAB_SCHEMA,
+      walls: Array.from(walls),
+      start,
+      goal,
+      mode: mode.value,
+      showF: showF.value,
+      speed: speed.value,
+      savedAt: Date.now(),
+    }))
+    dirty = false
+  } catch {
+    // Storage disabled / quota exceeded: the lab still works in memory.
+  }
+}
+
+function schedulePersist() {
+  dirty = true
+  if (persistTimer) return
+  persistTimer = window.setTimeout(() => {
+    persistTimer = 0
+    persistNow()
+  }, 150)
+}
+
+function loadLab() {
+  try {
+    const raw = localStorage.getItem(LAB_KEY)
+    if (!raw) return false
+    const saved = JSON.parse(raw)
+    if (!saved || saved.v !== LAB_SCHEMA || !Array.isArray(saved.walls) || saved.walls.length !== COLS * ROWS) {
+      localStorage.removeItem(LAB_KEY)
+      return false
+    }
+    const next = new Uint8Array(COLS * ROWS)
+    for (let i = 0; i < next.length; i++) next[i] = saved.walls[i] ? 1 : 0
+    const s = Number(saved.start)
+    const g = Number(saved.goal)
+    if (!Number.isInteger(s) || !Number.isInteger(g) || s < 0 || g < 0 || s >= next.length || g >= next.length || s === g) {
+      localStorage.removeItem(LAB_KEY)
+      return false
+    }
+    // Repair a stale map where start/goal could have been overwritten by walls.
+    next[s] = 0
+    next[g] = 0
+    walls.set(next)
+    start = s
+    goal = g
+    if (['wall', 'erase', 'start', 'goal'].includes(saved.mode)) mode.value = saved.mode
+    if (typeof saved.showF === 'boolean') showF.value = saved.showF
+    if (Number.isFinite(Number(saved.speed))) speed.value = Math.min(40, Math.max(1, Math.round(Number(saved.speed))))
+    return true
+  } catch {
+    try { localStorage.removeItem(LAB_KEY) } catch {}
+    return false
+  }
 }
 
 function draw() {
@@ -256,12 +334,13 @@ function draw() {
 
   ctx.font = '9px ui-monospace, Consolas, monospace'
   ctx.textAlign = 'center'
+  let wc = 0
   for (let r = 0; r < ROWS; r++) {
     for (let c = 0; c < COLS; c++) {
       const i = cellIndex(c, r)
       const x = c * CELL, y = r * CELL
       let fill = '#ffffff'
-      if (walls[i]) fill = '#4f6f8a'
+      if (walls[i]) { fill = '#4f6f8a'; wc++ }
       else if (s) {
         const closed = s.closedAt[i] >= 0 && s.closedAt[i] < stepIdx.value
         if (closed) fill = '#d6e6f0'
@@ -282,6 +361,8 @@ function draw() {
       }
     }
   }
+
+  wallCount.value = wc
 
   if (s && s.found && done) {
     ctx.beginPath()
@@ -367,12 +448,16 @@ function applyCell(i) {
 
   if (hasRun.value) resetSearch()
   draw()
+  schedulePersist()
+  hint.value = '已自动保存'
 }
 
 function clearWalls() {
   walls.fill(0)
   resetSearch()
   draw()
+  persistNow()
+  hint.value = '已清空障碍并自动保存'
 }
 
 function mulberry32(a) {
@@ -384,24 +469,86 @@ function mulberry32(a) {
   }
 }
 
-function preset(name) {
+function randomUint32() {
+  try {
+    if (window.crypto?.getRandomValues) {
+      const a = new Uint32Array(1)
+      window.crypto.getRandomValues(a)
+      return a[0]
+    }
+  } catch {}
+  return (Date.now() ^ Math.floor(Math.random() * 0xFFFFFFFF)) >>> 0
+}
+
+// Same 8-neighbour + corner-cut rules as the A* search, used only to reject
+// random maps that accidentally wall off the goal.
+function hasPath() {
+  const seen = new Uint8Array(COLS * ROWS)
+  const queue = new Int32Array(COLS * ROWS)
+  let head = 0
+  let tail = 0
+  queue[tail++] = start
+  seen[start] = 1
+  while (head < tail) {
+    const cur = queue[head++]
+    if (cur === goal) return true
+    const cc = cur % COLS
+    const cr = Math.floor(cur / COLS)
+    for (const [dc, dr] of DIRS) {
+      const nc = cc + dc
+      const nr = cr + dr
+      if (nc < 0 || nr < 0 || nc >= COLS || nr >= ROWS) continue
+      const ni = cellIndex(nc, nr)
+      if (walls[ni] || seen[ni]) continue
+      if (dc !== 0 && dr !== 0) {
+        if (walls[cellIndex(cc + dc, cr)] || walls[cellIndex(cc, cr + dr)]) continue
+      }
+      seen[ni] = 1
+      queue[tail++] = ni
+    }
+  }
+  return false
+}
+
+function randomizeWalls() {
+  if (start === goal || start < 0 || start >= walls.length || goal < 0 || goal >= walls.length) {
+    start = cellIndex(3, ROWS - 5)
+    goal = cellIndex(COLS - 4, 4)
+  }
+  const sc = start % COLS
+  const sr = Math.floor(start / COLS)
+  const gc = goal % COLS
+  const gr = Math.floor(goal / COLS)
+
+  for (let attempt = 0; attempt < 16; attempt++) {
+    walls.fill(0)
+    const rnd = mulberry32(randomUint32())
+    // Vary density a little too, so consecutive clicks look clearly different.
+    const density = 0.13 + rnd() * 0.11
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const i = cellIndex(c, r)
+        if (i === start || i === goal) continue
+        if (Math.abs(c - sc) + Math.abs(r - sr) < 4) continue
+        if (Math.abs(c - gc) + Math.abs(r - gr) < 4) continue
+        if (rnd() < density) walls[i] = 1
+      }
+    }
+    if (hasPath()) return
+  }
+  // Extremely unlikely fallback: keep the start/goal neighbourhood open.
+  walls.fill(0)
+}
+
+function preset(name, { persist = true } = {}) {
+  stopPlay()
   walls.fill(0)
   if (name === 'empty') {
     start = cellIndex(3, ROWS - 5)
     goal = cellIndex(COLS - 4, 4)
   } else if (name === 'random') {
-    start = cellIndex(3, ROWS - 5)
-    goal = cellIndex(COLS - 4, 4)
-    const rnd = mulberry32(20261210)
-    for (let r = 0; r < ROWS; r++) {
-      for (let c = 0; c < COLS; c++) {
-        const i = cellIndex(c, r)
-        if (i === start || i === goal) continue
-        if (Math.abs(c - 3) + Math.abs(r - (ROWS - 5)) < 4) continue
-        if (Math.abs(c - (COLS - 4)) + Math.abs(r - 4) < 4) continue
-        if (rnd() < 0.18) walls[i] = 1
-      }
-    }
+    // Keep the user's current start/goal; every click draws a brand-new map.
+    randomizeWalls()
   } else if (name === 'u') {
     start = cellIndex(20, ROWS - 3)
     goal = cellIndex(20, 4)
@@ -415,12 +562,20 @@ function preset(name) {
   }
   resetSearch()
   draw()
+  if (persist) {
+    persistNow()
+    hint.value = name === 'random' ? `已生成新地图（${wallCount.value} 格障碍）并自动保存` : '已切换预设并自动保存'
+  }
 }
 
-watch(showF, () => draw())
+watch(showF, () => { draw(); if (!hydrating) schedulePersist() })
 watch(speed, () => {
   if (playing.value) playFrom(stepIdx.value)
+  if (!hydrating) schedulePersist()
 })
+watch(mode, () => { if (!hydrating) schedulePersist() })
+
+function flushPersist() { if (dirty) persistNow() }
 
 onMounted(() => {
   const el = canvasRef.value
@@ -430,11 +585,28 @@ onMounted(() => {
   el.style.width = W + 'px'
   el.style.height = H + 'px'
   ctx = el.getContext('2d')
-  preset('u')
+  hydrating = true
+  if (loadLab()) {
+    hint.value = '已恢复上次地图（自动保存）'
+  } else {
+    preset('u', { persist: false })
+    persistNow()
+  }
   runSearch(true)
+  window.addEventListener('beforeunload', flushPersist)
+  window.addEventListener('pagehide', flushPersist)
+  nextTick(() => {
+    hydrating = false
+    dirty = false
+  })
 })
 
-onBeforeUnmount(stopPlay)
+onBeforeUnmount(() => {
+  stopPlay()
+  if (dirty) persistNow()
+  window.removeEventListener('beforeunload', flushPersist)
+  window.removeEventListener('pagehide', flushPersist)
+})
 </script>
 
 <template>
@@ -452,12 +624,13 @@ onBeforeUnmount(stopPlay)
         <h3>地图</h3>
         <div class="row">
           <button @click="preset('empty')">空场</button>
-          <button @click="preset('random')">随机障碍</button>
+          <button title="每点一次生成一张新地图" @click="preset('random')">随机障碍</button>
           <button @click="preset('u')">U 型陷阱</button>
         </div>
         <div class="row">
           <button @click="clearWalls">清空障碍</button>
         </div>
+        <p class="hint" role="status" aria-live="polite">{{ hint }}</p>
       </section>
 
       <section class="group">
@@ -492,6 +665,7 @@ onBeforeUnmount(stopPlay)
       <section class="stats">
         <div><span>状态</span><b>{{ statusText }}</b></div>
         <div><span>步数</span><b>{{ stepIdx }} / {{ totalSteps }}</b></div>
+        <div><span>障碍格</span><b>{{ wallCount }} / {{ COLS * ROWS }}</b></div>
         <div><span>扩展节点</span><b>{{ stats.expanded }}</b></div>
         <div><span>开放集峰值</span><b>{{ stats.open }}</b></div>
         <div><span>路径长度</span><b>{{ stats.pathLen }}</b></div>
@@ -550,6 +724,9 @@ onBeforeUnmount(stopPlay)
   margin-bottom: 8px;
 }
 .row { display: flex; gap: 8px; flex-wrap: wrap; }
+.hint {
+  margin-top: 8px; font-size: 11px; line-height: 1.5; color: #7b8f9d;
+}
 button {
   background: #f7fafc;
   color: #31495a;
