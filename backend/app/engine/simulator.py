@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import math
+import time
 
 import numpy as np
 
@@ -315,7 +316,7 @@ def run_mission(
     seed: int = 20261210,
     n_trees: int = 260,
     n_buildings: int = 8,
-    n_birds: int = 4,
+    n_birds: int | None = None,
     flight_agl: float = 12.0,
     safety: float = 5.0,
     obstacle_radius: float = 3.5,
@@ -336,14 +337,73 @@ def run_mission(
     nfz_zones: list[tuple[float, float, float]] | None = None,
     bird_uncertainty: float = 0.5,
     perception_range: float = 0.0,
-    battery_soc: float = 1.0,
+    battery_soc: float | None = None,
+    bird_seed: int | None = None,
+    scenario: str | None = None,
+    local_lookahead: int | None = None,
 ) -> dict:
-    terrain = Terrain(TerrainConfig(seed=seed))
-    trees = generate_trees(terrain, count=n_trees, seed=seed if tree_seed is None else tree_seed)
-    buildings = generate_buildings(terrain, trees, count=n_buildings, seed=seed)
+    """Run one end-to-end mission.
+
+    ``scenario`` selects one of the structured demo levels from
+    :mod:`app.engine.scenarios` (``pass`` / ``forest`` / ``village`` /
+    ``birds`` / ``stress``).  In scenario mode the terrain, trees, buildings,
+    NFZ, start and goal come from the scenario layout (``seed``, ``n_trees``,
+    ``n_buildings``, ``tree_seed``, ``start`` / ``goal`` requests are ignored
+    so every planner comparison sees the exact same scene).  Only the
+    following request knobs remain live: ``planner``, ``n_birds`` (e.g. 0 for
+    the "no dynamic" ablation; ``use_dynamics=False`` also disables birds),
+    ``use_wind`` / ``wind_speed`` / ``wind_dir``, ``use_takeoff``, ``use_nfz``
+    / ``nfz_zones``, plus the usual physics knobs.  ``bird_seed`` lets a
+    scenario use a tuned seed for bird generation without touching the
+    terrain seed.
+
+    ``local_lookahead`` optionally overrides the APF lookahead of the 2.5D
+    planner (``LocalConfig.lookahead``, default 4).  It is only used for
+    ``planner="2.5d"`` and leaves the historical default unchanged; the
+    scenario comparison can use a smaller lookahead because the default 4
+    makes the APF cut corners and lock onto a waypoint it never advances.
+
+    With ``scenario=None`` the original behaviour is kept: trees/buildings are
+    generated from the seed and ``n_trees`` / ``n_buildings`` / ``n_birds=4``
+    / ``battery_soc=1.0`` defaults apply.
+    """
+    layout = None
+    if scenario is not None:
+        from .scenarios import build_scenario
+
+        layout = build_scenario(scenario)
+
+    if layout is not None:
+        terrain = layout.terrain
+        trees = list(layout.trees)
+        buildings = list(layout.buildings)
+        seed = layout.seed
+        # layout owns the endpoints (guaranteed 4 m coarse-grid cells clear of
+        # the structured obstacles / NFZ); never let a stale form override them
+        start, goal = layout.start, layout.goal
+        n_birds_eff = int(layout.birds if n_birds is None else n_birds)
+        if not use_dynamics:
+            # "no dynamic" ablation: the dynamic layer (birds + hovers) is off
+            n_birds_eff = 0
+        battery_eff = float(layout.battery_soc if battery_soc is None else battery_soc)
+    else:
+        terrain = Terrain(TerrainConfig(seed=seed))
+        trees = generate_trees(terrain, count=n_trees, seed=seed if tree_seed is None else tree_seed)
+        buildings = generate_buildings(terrain, trees, count=n_buildings, seed=seed)
+        n_birds_eff = 4 if n_birds is None else int(n_birds)
+        battery_eff = 1.0 if battery_soc is None else float(battery_soc)
 
     # no-fly zones (geofence): tall cylinders the planner must stay outside of
-    if nfz_zones is None:
+    if layout is not None:
+        if not use_nfz:
+            nfz_zones = []
+        elif nfz_zones is None:
+            nfz_zones = list(layout.nfz_zones)
+        else:
+            nfz_zones = [
+                (float(x), float(z), float(r)) for (x, z, r) in nfz_zones if float(r) > 0.5
+            ]
+    elif nfz_zones is None:
         nfz_zones = [(0.0, 40.0, 30.0), (60.0, -70.0, 26.0)] if use_nfz else []
     else:
         nfz_zones = [
@@ -357,7 +417,7 @@ def run_mission(
     surf = crown_field(terrain, obstacles)
 
     vcfg = vehicle or VehicleConfig()
-    vcfg = replace(vcfg, cruise_speed=speed, start_soc=battery_soc)
+    vcfg = replace(vcfg, cruise_speed=speed, start_soc=battery_eff)
     wcfg = WindConfig(speed=wind_speed, direction_deg=wind_dir)
     safety_eff = safety + vcfg.radius
     sensor_min = max((o.radius for o in obstacles if o.kind != "NFZ"), default=0.0) + safety_eff + 4.5
@@ -374,7 +434,7 @@ def run_mission(
         "terrain": terrain.summary(),
         "tree_count": len(trees),
         "building_count": len(buildings),
-        "bird_count": int(n_birds),
+        "bird_count": int(n_birds_eff),
         "buildings": [
             [round(o.x, 1), round(o.z, 1), round(o.ground, 1), round(o.radius, 1), round(o.height, 1)]
             for o in buildings
@@ -394,13 +454,39 @@ def run_mission(
             "dynamics": bool(use_dynamics),
             "wind": bool(use_wind and wind_speed > 0),
             "takeoff_landing": bool(use_takeoff),
-            "battery_soc": float(battery_soc),
+            "battery_soc": float(battery_eff),
             "perception_range": float(perception_range),
             "bird_uncertainty": float(bird_uncertainty),
         },
     }
 
+    if layout is not None:
+        from .scenarios import assess_direct
+
+        result["scenario"] = layout.meta()
+        result["params"] = {
+            "seed": int(seed),
+            "trees": len(trees),
+            "buildings": len(buildings),
+            "birds": int(n_birds_eff),
+            "planner": planner,
+            "safety": float(safety),
+            "agl": float(flight_agl),
+            # effective wind: a disabled or zero wind field means 0 m/s
+            "wind_speed": 0.0 if (not use_wind or wind_speed <= 0) else float(wind_speed),
+            "wind_dir": float(wind_dir),
+            "battery_soc": float(battery_eff),
+            "perception_range": float(perception_range),
+            "nfz": [[float(x), float(z), float(r)] for x, z, r in nfz_zones],
+        }
+        result["direct"] = assess_direct(
+            terrain, obstacles, start, goal,
+            flight_agl=float(flight_agl), safety=float(safety_eff),
+        )
+
     # ------------------------------------------------------------------ plan
+    apf_arrived: bool | None = None
+    apf_status = ""
     if planner == "3d":
         if perception_range > 0:
             ppath, pstats = plan_with_perception(
@@ -491,6 +577,50 @@ def run_mission(
             if search_sample
             else {}
         )
+    elif planner == "apf":
+        # ---- pure APF: straight start->goal guide tracked by the local APF.
+        # No global search is used; this is the "pure APF" baseline from
+        # benchmark.py, evaluated on the *same* scene (same trees / buildings /
+        # NFZ / start / goal) so it can be compared with 3D A* and 2.5D A*+APF.
+        apf_cfg = LocalConfig(safety=safety_eff)
+        t_apf = time.perf_counter()
+        local = apf_track(
+            terrain,
+            obstacles,
+            [(start[0], start[1]), (goal[0], goal[1])],
+            flight_agl=flight_agl,
+            cfg=apf_cfg,
+            obstacle_radius=obstacle_radius,
+            record_forces=record_forces,
+        )
+        apf_ms = (time.perf_counter() - t_apf) * 1000.0
+        apf_arrived = local.status == "arrived"
+        apf_status = local.status
+        start_y = float(terrain.height_at(start[0], start[1]) + flight_agl)
+        raw = [(float(start[0]), start_y, float(start[1]))] + [
+            (float(p[0]), float(p[1]), float(p[2])) for p in local.trajectory
+        ]
+        traj = raw
+        result["local"] = {
+            **local.summary(),
+            "arrived": bool(apf_arrived),
+            "elapsed_ms": round(float(apf_ms), 1),
+        }
+        result["plan"] = {
+            "success": bool(apf_arrived),
+            "points": len(raw),
+            "expanded": 0,
+            "open_peak": 0,
+            "cost": None,
+            "elapsed_ms": round(float(apf_ms), 1),
+            "reason": "ok" if apf_arrived else (local.status or "stuck"),
+            "guide": "straight",
+        }
+        result["plan_path"] = [[round(x, 2), round(y, 2), round(z, 2)] for x, y, z in raw]
+        result["plan_xy"] = [[round(x, 2), round(z, 2)] for x, _y, z in raw]
+        result["search"] = {"mode": "apf", "order": [], "trace": []}
+        if smooth and len(traj) > 2:
+            traj = chaikin([tuple(p) for p in traj], iterations=1)
     else:
         plan = astar(
             terrain,
@@ -519,7 +649,10 @@ def run_mission(
             obstacles,
             plan.path_xy,
             flight_agl=flight_agl,
-            cfg=LocalConfig(safety=safety_eff),
+            cfg=LocalConfig(
+                safety=safety_eff,
+                lookahead=4 if local_lookahead is None else int(local_lookahead),
+            ),
             obstacle_radius=obstacle_radius,
             record_forces=record_forces,
         )
@@ -560,7 +693,9 @@ def run_mission(
         }
 
     # ---------------------------------------------- take-off / landing legs
-    if use_takeoff:
+    # A pure-APF run that never reaches the goal is reported as a partial
+    # trajectory (no fabricated vertical take-off/landing legs).
+    if use_takeoff and (planner != "apf" or apf_arrived):
         traj = add_takeoff_landing(traj, terrain)
 
     # ------------------------------------------- dynamics + wind time profile
@@ -587,7 +722,19 @@ def run_mission(
         }
 
     # ------------------------------------------------------- dynamic birds
-    birds = generate_birds(timed, count=n_birds, seed=seed)
+    bird_seed_eff = seed
+    if layout is not None and layout.bird_seed is not None:
+        bird_seed_eff = layout.bird_seed
+    if bird_seed is not None:
+        bird_seed_eff = bird_seed
+    # A pure-APF run that never reaches the goal is already reported as
+    # NO_SOLUTION; resolving birds along its looping partial track would only
+    # fabricate meaningless hover windows, so the dynamic layer is skipped
+    # (the configured bird count is still reported in bird_count / params).
+    bird_dynamic_count = n_birds_eff
+    if planner == "apf" and apf_arrived is False:
+        bird_dynamic_count = 0
+    birds = generate_birds(timed, count=bird_dynamic_count, seed=bird_seed_eff)
     hover_log: list[dict] = []
     if birds:
         timed, hover_log, dynamic = resolve_birds(timed, birds, safety=safety_eff, uncertainty=bird_uncertainty)
@@ -613,7 +760,7 @@ def run_mission(
         safety=safety_eff,
         obstacle_radius=obstacle_radius,
         speed=speed,
-        arrived=True,
+        arrived=(True if apf_arrived is None else bool(apf_arrived)),
         replans=0,
     )
     metrics.flight_time = float(timed[-1][3]) if timed else 0.0
@@ -652,7 +799,24 @@ def run_mission(
 
     # ---- fail-safe outcome + specific failure reason ----------------------
     failure_code = ""
-    if metrics.wind_infeasible:
+    if apf_arrived is False:
+        # pure APF cannot escape a local minimum: report the partial track
+        outcome, action = "RETURN", "RTH"
+        failure_code = "NO_SOLUTION"
+        if traj:
+            end_x, end_z = float(traj[-1][0]), float(traj[-1][2])
+        else:
+            end_x, end_z = float(start[0]), float(start[1])
+        left = math.hypot(goal[0] - end_x, goal[1] - end_z)
+        direct_len = max(math.hypot(goal[0] - start[0], goal[1] - start[1]), 1e-6)
+        done = max(0.0, min(100.0, 100.0 * (1.0 - left / direct_len)))
+        why = (
+            f"纯 APF 未到达终点：沿直飞引导的局部势场陷入局部极小/超时"
+            f"（status={apf_status or 'unknown'}，已飞 {metrics.path_length:.1f} m / "
+            f"{metrics.flight_time:.1f} s，距终点约 {left:.0f} m，完成约 {done:.0f}%）；"
+            "纯 APF 没有全局搜索，无法绕出局部极小；保护动作：返航（RTH）"
+        )
+    elif metrics.wind_infeasible:
         outcome, action = "RETURN", "RTH"
         failure_code = "WIND"
         nseg = int(profile.get("wind_infeasible_segments", 0))

@@ -86,4 +86,19 @@ nav a.router-link-active {
   box-shadow: inset 0 0 0 1px #bfe7e2;
 }
 main { flex: 1; padding: 20px 24px 24px; }
+@media (max-width: 760px) {
+  .topbar { padding: 8px 10px; gap: 6px; }
+  .brand { gap: 6px; min-width: 0; flex: 1; }
+  .logo { font-size: 18px; flex: none; }
+  .brand h1 { font-size: 12px; letter-spacing: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  nav { gap: 1px; flex: none; }
+  nav a { font-size: 11px; padding: 5px 7px; border-radius: 7px; }
+  main { padding: 10px 10px 14px; }
+}
+@media (max-width: 420px) {
+  .topbar { padding: 7px 8px; }
+  .logo { font-size: 16px; }
+  .brand h1 { font-size: 11px; }
+  nav a { font-size: 10px; padding: 4px 5px; }
+}
 </style>

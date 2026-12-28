@@ -1,63 +1,102 @@
 <template>
   <div
     class="console"
-    :class="{ 'focus-on': replay.active || planning.active }"
+    :class="{
+      'focus-on': (replay.active || planning.active) && !(mode === 'xray' && replay.active),
+      'replay-xray': replay.active && mode === 'xray',
+      'xray-on': mode === 'xray' && !replay.active,
+      'compare-on': mode === 'compare',
+    }"
     :data-replay-state="replayState"
     :data-replay-view="replay.active ? replay.view : 'idle'"
     :data-replay-auto="replay.active && replay.auto ? '1' : '0'"
     :data-plan-state="planning.active ? planning.phase : 'idle'"
+    :data-mode="mode"
+    :data-xray-state="mode === 'xray' ? (xray.ready ? 'ready' : xray.error ? 'error' : 'loading') : 'idle'"
+    :data-compare-state="mode === 'compare' ? (compare.loading ? 'loading' : compare.rows.length ? 'ready' : 'idle') : 'idle'"
+    :data-tour-state="tour.active ? 'active' : 'idle'"
+    :data-scenario="scenarioId || 'free'"
   >
+    <div class="drawer-mask" v-if="drawer" @click="drawer = null"></div>
     <!-- ---------------- left: settings ---------------- -->
-    <aside class="panel left">
-      <h3>场景</h3>
-      <div class="preset-row">
-        <button v-for="p in presets" :key="p.id" @click="applyPreset(p.id)">{{ p.name }}</button>
+    <aside class="panel left" :class="{ open: drawer === 'left' }">
+      <div class="panel-head">
+        <span>场景与参数</span>
+        <button class="drawer-close" type="button" aria-label="关闭场景面板" @click="drawer = null">×</button>
       </div>
-      <label>
-        <span>随机种子</span>
-        <div class="seed-row">
-          <input v-model.number="form.seed" type="number" aria-label="随机种子" />
-          <button class="mini" @click="randomSeed">随机</button>
-        </div>
-      </label>
-      <label>
-        <span>规划器</span>
-        <select v-model="form.planner" aria-label="规划器">
-          <option value="3d">3D A*（推荐）</option>
-          <option value="2.5d">2.5D A* + APF（对照）</option>
+      <label class="level-pick">
+        <span>演示关卡 <small>看算法如何被障碍塑造</small></span>
+        <select :value="scenarioId || ''" aria-label="演示关卡" @change="onScenarioSelect">
+          <option value="">自由场景（自定义）</option>
+          <option v-for="s in SCENARIO_PRESETS" :key="s.id" :value="s.id">{{ s.name }} · {{ s.focus }}</option>
         </select>
       </label>
-      <label>
-        <span>树木数量 <b>{{ form.trees }}</b></span>
-        <input v-model.number="form.trees" type="range" min="0" max="500" step="10" aria-label="树木数量" />
-      </label>
-      <label>
-        <span>安全距离（判定 {{ safetyThreshold }} m） <b>{{ form.safety }} m</b></span>
-        <input v-model.number="form.safety" type="range" min="3" max="12" step="0.5" aria-label="安全距离" />
-      </label>
-      <label>
-        <span>基准风速 <b>{{ form.wind }} m/s</b></span>
-        <input v-model.number="form.wind" type="range" min="0" max="10" step="0.5" aria-label="基准风速" />
-      </label>
-      <label>
-        <span>风向（吹向方位角） <b>{{ form.windDir }}°</b></span>
-        <input v-model.number="form.windDir" type="range" min="0" max="355" step="5" aria-label="风向" />
-      </label>
-      <label>
-        <span>初始可用电量 <b>{{ form.battery }}%</b></span>
-        <input v-model.number="form.battery" type="range" min="20" max="100" step="5" aria-label="初始可用电量" />
-      </label>
-      <label>
-        <span>感知半径（≥{{ sensorMin }} m） <b :class="{ bad: form.perception > 0 && form.perception < sensorMin }">{{ form.perception === 0 ? "全知" : form.perception + " m" }}</b></span>
-        <input v-model.number="form.perception" type="range" min="0" max="150" step="5" aria-label="感知半径" />
-      </label>
-      <label>
-        <span>巡航高度 <b>{{ form.agl }} m</b></span>
-        <input v-model.number="form.agl" type="range" min="6" max="30" step="1" aria-label="巡航高度" />
-      </label>
+      <div class="scenario-meta" v-if="scenarioId">
+        <div class="scenario-meta-head">
+          <b>{{ activeScenarioName }}</b>
+          <button class="mini" type="button" @click="applyFreeScene">切回自由场景</button>
+        </div>
+        <p class="scenario-tip" v-if="scenarioTips.length && !tipsOpen">{{ scenarioTips[0] }}</p>
+        <ul v-if="tipsOpen">
+          <li v-for="(t, i) in scenarioTips" :key="i">{{ t }}</li>
+        </ul>
+        <button class="link-btn" v-if="scenarioTips.length > 1" type="button" @click="tipsOpen = !tipsOpen">
+          {{ tipsOpen ? '收起看点' : `全部看点（${scenarioTips.length}）` }}
+        </button>
+        <p class="scenario-lock">关卡布局固定；切回自由场景后可改参数。</p>
+      </div>
+
+      <div class="key-params">
+        <label>
+          <span>随机种子</span>
+          <div class="seed-row">
+            <input v-model.number="form.seed" type="number" aria-label="随机种子" />
+            <button class="mini" @click="randomSeed">随机</button>
+          </div>
+        </label>
+        <label>
+          <span>规划器</span>
+          <select v-model="form.planner" aria-label="规划器">
+            <option value="3d">3D A*（推荐）</option>
+            <option value="2.5d">2.5D A* + APF（对照）</option>
+          </select>
+        </label>
+        <label>
+          <span>树木数量 <b>{{ form.trees }}</b></span>
+          <input v-model.number="form.trees" type="range" min="0" max="500" step="10" aria-label="树木数量" />
+        </label>
+        <label>
+          <span>安全距离（判定 {{ safetyThreshold }} m） <b>{{ form.safety }} m</b></span>
+          <input v-model.number="form.safety" type="range" min="3" max="12" step="0.5" aria-label="安全距离" />
+        </label>
+        <label>
+          <span>巡航高度 <b>{{ form.agl }} m</b></span>
+          <input v-model.number="form.agl" type="range" min="6" max="30" step="1" aria-label="巡航高度" />
+        </label>
+      </div>
+
+      <details class="fold">
+        <summary>更多参数（风 / 电量 / 感知）</summary>
+        <label>
+          <span>基准风速 <b>{{ form.wind }} m/s</b></span>
+          <input v-model.number="form.wind" type="range" min="0" max="10" step="0.5" aria-label="基准风速" />
+        </label>
+        <label>
+          <span>风向（吹向方位角） <b>{{ form.windDir }}°</b></span>
+          <input v-model.number="form.windDir" type="range" min="0" max="355" step="5" aria-label="风向" />
+        </label>
+        <label>
+          <span>初始可用电量 <b>{{ form.battery }}%</b></span>
+          <input v-model.number="form.battery" type="range" min="20" max="100" step="5" aria-label="初始可用电量" />
+        </label>
+        <label>
+          <span>感知半径（≥{{ sensorMin }} m） <b :class="{ bad: form.perception > 0 && form.perception < sensorMin }">{{ form.perception === 0 ? "全知" : form.perception + " m" }}</b></span>
+          <input v-model.number="form.perception" type="range" min="0" max="150" step="5" aria-label="感知半径" />
+        </label>
+      </details>
 
       <details class="adv">
-        <summary>高级场景</summary>
+        <summary>高级场景（建筑 / 飞鸟 / 禁飞区）</summary>
         <label>
           <span>建筑数量 <b>{{ form.buildings }}</b></span>
           <input v-model.number="form.buildings" type="range" min="0" max="40" step="1" aria-label="建筑数量" />
@@ -78,19 +117,28 @@
         </div>
       </details>
 
-      <h3>起点 / 终点</h3>
-      <div class="pick-row">
-        <button :class="{ active: pickMode === 'start' }" @click="pickMode = 'start'">
-          <i class="dot green"></i> 设置起点
-        </button>
-        <button :class="{ active: pickMode === 'goal' }" @click="pickMode = 'goal'">
-          <i class="dot red"></i> 设置终点
-        </button>
-      </div>
-      <div class="coords">
-        <span>起点 / Home {{ coords(start) }}</span>
-        <span>终点 {{ coords(goal) }}</span>
-      </div>
+      <details class="fold">
+        <summary>起终点（可选）· {{ coords(start) }} → {{ coords(goal) }}</summary>
+        <div class="pick-row">
+          <button :class="{ active: pickMode === 'start' }" @click="pickMode = 'start'">
+            <i class="dot green"></i> 设置起点
+          </button>
+          <button :class="{ active: pickMode === 'goal' }" @click="pickMode = 'goal'">
+            <i class="dot red"></i> 设置终点
+          </button>
+        </div>
+        <div class="coords">
+          <span>起点 / Home {{ coords(start) }}</span>
+          <span>终点 {{ coords(goal) }}</span>
+        </div>
+      </details>
+
+      <details class="fold">
+        <summary>自由场景预设</summary>
+        <div class="preset-row">
+          <button v-for="p in presets" :key="p.id" @click="applyPreset(p.id)">{{ p.name }}</button>
+        </div>
+      </details>
 
       <div class="runbar">
         <button class="run" :disabled="loading" @click="runPlan">
@@ -103,23 +151,30 @@
 
     <!-- ---------------- center: 3d ---------------- -->
     <div class="stage">
-      <div class="view-tabs" v-if="!replay.active && !planning.active">
+      <button class="drawer-btn left" type="button" aria-label="打开场景和参数" @click="toggleDrawer('left')">☰ 场景</button>
+      <button class="drawer-btn right" type="button" aria-label="打开结果与复盘" @click="toggleDrawer('right')">{{ mode === 'xray' ? '复盘' : '指标' }}</button>
+      <div class="view-tabs" v-if="!replay.active && !planning.active && mode === 'flight' && !isXray">
         <button :class="{ active: viewMode === 'global' }" @click="viewMode = 'global'">全局 3D</button>
         <button :class="{ active: viewMode === 'top' }" @click="viewMode = 'top'">俯视</button>
         <button :class="{ active: viewMode === 'profile' }" @click="viewMode = 'profile'">剖面</button>
       </div>
-      <div class="cam-tabs" v-if="!replay.active && !planning.active" v-show="viewMode === 'global'">
+      <div class="cam-tabs" v-if="!replay.active && !planning.active && mode === 'flight' && !isXray" v-show="viewMode === 'global'">
         <button @click="setCamera('iso')">等距</button>
         <button @click="setCamera('top')">俯视</button>
         <button @click="setCamera('side')">侧视</button>
       </div>
-      <div class="pick-state" v-if="!replay.active && !planning.active && pickMode">
+      <div class="pick-state" v-if="!replay.active && !planning.active && mode === 'flight' && pickMode">
         选择{{ pickMode === 'start' ? '起点' : '终点' }}
       </div>
-      <div class="stage-badge" v-if="!replay.active && !planning.active && data">
+      <div class="stage-badge" v-if="!replay.active && !planning.active && data && mode !== 'compare'">
         <span :class="data.plan?.success ? 'ok' : 'bad'">● {{ data.plan?.success ? '规划完成' : '规划失败' }}</span>
         <span v-if="data.plan?.success">{{ data.plan.expanded }} 节点</span>
         <span v-if="data.plan?.success">{{ data.plan.elapsed_ms }} ms</span>
+      </div>
+      <div class="mode-switch" role="tablist" aria-label="演示模式" v-if="!planning.active">
+        <button type="button" role="tab" :aria-selected="mode === 'flight'" :class="{ active: mode === 'flight' }" @click="setMode('flight')">真实飞行</button>
+        <button type="button" role="tab" :aria-selected="mode === 'xray'" :class="{ active: mode === 'xray' }" @click="setMode('xray')">算法复盘</button>
+        <button type="button" role="tab" :aria-selected="mode === 'compare'" :class="{ active: mode === 'compare' }" @click="setMode('compare')">对比实验</button>
       </div>
       <button
         class="tree-retry"
@@ -178,7 +233,7 @@
           <span>{{ replaySpeed.toFixed(1) }} m/s</span>
         </div>
         <Transition name="rv-fade">
-        <div class="replay-overlay replay-top" v-if="replay.view === 'top'">
+        <div class="replay-overlay replay-top" v-if="replay.view === 'top' && !isXray">
           <TopDownView
             :trees="data?.trees"
             :buildings="data?.buildings"
@@ -196,7 +251,7 @@
         </div>
         </Transition>
         <Transition name="rv-fade">
-        <div class="replay-overlay replay-profile" v-if="replay.view === 'profile'">
+        <div class="replay-overlay replay-profile" v-if="replay.view === 'profile' && !isXray">
           <ProfileView
             :trajectory="data?.trajectory"
             :terrain="data?.terrain"
@@ -208,7 +263,7 @@
         <Transition name="rv-fade">
         <div
           class="replay-mini"
-          v-if="replay.view === 'chase'"
+          v-if="replay.view === 'chase' && !isXray"
           role="button"
           tabindex="0"
           aria-label="展开俯视图"
@@ -237,17 +292,93 @@
           <div class="rgroup" aria-label="回放速度">
             <button v-for="s in replaySpeeds" :key="s" type="button" :class="{ active: replay.speed === s }" :aria-label="'回放速度 ' + s + ' 倍'" @click="setReplaySpeed(s)">{{ s }}×</button>
           </div>
-          <div class="rgroup" aria-label="回放视角">
+          <div class="rgroup" aria-label="回放视角" v-if="!isXray">
             <button type="button" :class="{ active: replay.auto }" aria-label="自动导播" @click="setReplayAuto">自动</button>
             <button v-for="v in replayViews" :key="v.id" type="button" :class="{ active: replay.view === v.id }" :aria-label="'切换到' + v.label + '视角'" @click="setReplayView(v.id)">{{ v.label }}</button>
           </div>
           <button class="rbtn exit" type="button" @click="stopReplay">退出回放</button>
         </div>
       </template>
+      <ComparePanel
+        v-if="mode === 'compare' && data"
+        :rows="compare.rows"
+        :loading="compare.loading"
+        :error="compare.error"
+        :active-factors="compare.activeFactors"
+        :summary="compare.summary"
+        @run="runCompare"
+        @toggle-factor="toggleCompareFactor"
+      />
+
+      <!-- X-ray: one compact tabbed 2D dock (top / profile) keeps 3D primary -->
+      <div class="xray-docks" v-if="isXray && data && !planning.active && !tour.active && xrayDockOpen">
+        <div class="xdock">
+          <div class="xdock-head">
+            <div class="xdock-tabs">
+              <button type="button" :class="{ active: xrayDockTab === 'top' }" @click="xrayDockTab = 'top'">俯视</button>
+              <button type="button" :class="{ active: xrayDockTab === 'profile' }" @click="xrayDockTab = 'profile'">剖面</button>
+            </div>
+            <button class="xdock-close" type="button" aria-label="收起 2D 小窗" @click="xrayDockOpen = false">–</button>
+          </div>
+          <TopDownView
+            v-if="xrayDockTab === 'top'"
+            :trees="data?.trees"
+            :buildings="data?.buildings"
+            :nfz="data?.nfz"
+            :path="data?.path"
+            :start="start"
+            :goal="goal"
+            :safety="form.safety"
+            :extent="data?.terrain?.extent || 100"
+            :min-clearance="data?.metrics?.min_clearance"
+            :current="xrayCurrent"
+            :birds-current="xrayDockBirds"
+            :show-caption="false"
+            :padding="12"
+          />
+          <ProfileView
+            v-else
+            :trajectory="data?.trajectory"
+            :terrain="data?.terrain"
+            :current="xrayCurrent"
+            :show-caption="false"
+          />
+        </div>
+      </div>
+      <button class="xray-dock-open" v-if="isXray && data && !planning.active && !tour.active && !xrayDockOpen" type="button" @click="xrayDockOpen = true">2D 小窗</button>
+
+      <!-- X-ray replay: compact event strip above the transport bar -->
+      <div class="event-strip" v-if="isXray && replay.active && explainModel && !tour.active" aria-label="事件时间轴">
+        <button
+          v-for="ev in explainModel.events || []"
+          :key="ev.id"
+          type="button"
+          class="es-ev"
+          :class="[ev.importance || 'mid', { active: activeEventId ? activeEventId === ev.id : currentEventId === ev.id }]"
+          :title="ev.short || ev.title"
+          @click="selectEvent(ev)"
+        >
+          <i></i><span>{{ fmtTime(ev.t) }}</span><b>{{ ev.title || ev.short }}</b>
+        </button>
+      </div>
+
+      <TourOverlay
+        v-if="tour.active && tourStep"
+        :step="tourStep"
+        :index="tour.index"
+        :total="tour.steps.length"
+        @prev="prevTour"
+        @next="nextTour"
+        @exit="stopTour"
+      />
     </div>
 
     <!-- ---------------- right: metrics ---------------- -->
-    <aside class="panel right">
+    <aside class="panel right" :class="{ open: drawer === 'right' }">
+      <div class="panel-head">
+        <span>{{ mode === 'xray' ? '复盘与结论' : '结果与指标' }}</span>
+        <button class="drawer-close" type="button" aria-label="关闭结果面板" @click="drawer = null">×</button>
+      </div>
       <div class="verdict" v-if="data" :class="verdict?.cls">
         <div class="verdict-head">
           <span>任务结论 <em v-if="restoredFromCache" class="cache-tag">本机缓存</em></span>
@@ -259,6 +390,53 @@
         <b>{{ failureTitle }}</b>
         <span>{{ data.failure_reason || data.outcome_reason }}</span>
       </div>
+      <div class="scenario-banner" v-if="scenarioMeta && mode === 'xray'">
+        <span class="sb-kicker">当前关卡</span>
+        <b>{{ scenarioMeta.name }}</b>
+      </div>
+      <div class="kpi-strip" v-if="data && mode === 'xray'">
+        <div><span>净空</span><b>{{ fmt(data.metrics?.min_clearance, 'm') }}</b></div>
+        <div><span>路径</span><b>{{ fmt(data.metrics?.path_length, 'm') }}</b></div>
+        <div><span>飞行</span><b>{{ fmt(data.metrics?.flight_time, 's') }}</b></div>
+        <div><span>悬停</span><b>{{ data.dynamic?.hover_log?.length ?? 0 }} 次</b></div>
+      </div>
+      <XrayPanel
+        v-if="mode === 'xray' && explainModel"
+        :explain="explainModel"
+        :selected-segment="selectedSegment"
+        :selected-finding="selectedFinding"
+        :active-event-id="activeEventId"
+        :layers="xrayLayers"
+        :replay-active="replay.active"
+        @start-tour="startTour"
+        @select-finding="selectFinding"
+        @select-event="selectEvent"
+        @toggle-layer="toggleXrayLayer"
+        @layer-preset="applyXrayPreset"
+      />
+
+      <template v-if="segments.length">
+        <h3>{{ mode === 'xray' ? '决策分段 · 点击看为什么' : '决策分段' }}</h3>
+        <div class="segments">
+          <div
+            class="seg"
+            v-for="(s, i) in segments"
+            :key="i"
+            :class="{ active: mode === 'xray' && selectedSegment === i, clickable: mode === 'xray' }"
+            :role="mode === 'xray' ? 'button' : undefined"
+            :tabindex="mode === 'xray' ? 0 : undefined"
+            @click="mode === 'xray' && selectSegment(i)"
+            @keydown.enter="mode === 'xray' && selectSegment(i)"
+          >
+            <div class="seg-main">
+              <span class="seg-beh" :class="s[2].toLowerCase()">{{ behaviorCn(s[2]) }}</span>
+              <span class="seg-why">{{ reasonCn(s[3]) }}</span>
+            </div>
+            <span class="seg-time">{{ segTime(s) }}</span>
+          </div>
+        </div>
+      </template>
+
       <div class="metrics" v-if="data">
         <div class="metric" :class="data.metrics.success ? 'pass' : 'fail'">
           <span>避障</span>
@@ -296,55 +474,42 @@
       <p class="empty" v-else>暂无结果</p>
       <p class="delta" v-if="lastDelta">相比上一轮：{{ lastDelta }}</p>
 
-      <template v-if="segments.length">
-        <h3>决策分段</h3>
-        <div class="segments">
-          <div class="seg" v-for="(s, i) in segments" :key="i">
-            <div class="seg-main">
-              <span class="seg-beh" :class="s[2].toLowerCase()">{{ behaviorCn(s[2]) }}</span>
-              <span class="seg-why">{{ reasonCn(s[3]) }}</span>
+      <details class="fold sec-fold" v-if="data && (data.dynamic || data.metrics)">
+        <summary>动态障碍与运行约束 <small>飞鸟 / 悬停 / 动力学 · 点击展开</small></summary>
+        <template v-if="data?.dynamic">
+          <div class="dynamic">
+            <div class="dyn-row"><span>飞鸟</span><b>{{ data.bird_count ?? 0 }} 只</b></div>
+            <div class="dyn-row"><span>最小距离</span><b>{{ fmt(data.dynamic.min_distance, 'm') }}</b></div>
+            <div class="dyn-row"><span>悬停避让</span><b>{{ data.dynamic.hover_log?.length || 0 }} 次</b></div>
+            <div class="dyn-row"><span>状态</span><b :class="data.dynamic.resolved ? 'ok' : 'bad'">{{ data.dynamic.resolved ? '已避让' : '仍有冲突' }}</b></div>
+            <div class="dyn-sub" v-if="data.dynamic.birds?.length">
+              <div class="dyn-row" v-for="b in data.dynamic.birds" :key="b.bird_id">
+                <span>鸟 #{{ b.bird_id }} 最近距离</span>
+                <b>{{ fmt(b.min_distance, 'm') }} @ {{ fmt(b.t, 's') }}</b>
+              </div>
             </div>
-            <span class="seg-time">{{ segTime(s) }}</span>
-          </div>
-        </div>
-      </template>
-
-      <template v-if="data?.dynamic">
-        <h3>动态障碍</h3>
-        <div class="dynamic">
-          <div class="dyn-row"><span>飞鸟</span><b>{{ data.bird_count ?? 0 }} 只</b></div>
-          <div class="dyn-row"><span>最小距离</span><b>{{ fmt(data.dynamic.min_distance, 'm') }}</b></div>
-          <div class="dyn-row"><span>悬停避让</span><b>{{ data.dynamic.hover_log?.length || 0 }} 次</b></div>
-          <div class="dyn-row"><span>状态</span><b :class="data.dynamic.resolved ? 'ok' : 'bad'">{{ data.dynamic.resolved ? '已避让' : '仍有冲突' }}</b></div>
-          <div class="dyn-sub" v-if="data.dynamic.birds?.length">
-            <div class="dyn-row" v-for="b in data.dynamic.birds" :key="b.bird_id">
-              <span>鸟 #{{ b.bird_id }} 最近距离</span>
-              <b>{{ fmt(b.min_distance, 'm') }} @ {{ fmt(b.t, 's') }}</b>
+            <div class="dyn-sub" v-if="data.dynamic.hover_log?.length">
+              <div class="dyn-row" v-for="(h, i) in data.dynamic.hover_log" :key="'h' + i">
+                <span>悬停：鸟 #{{ h.bird_id }}</span>
+                <b>{{ fmt(h.t_hover, 's') }} 起 · {{ fmt(h.duration, 's') }}</b>
+              </div>
             </div>
           </div>
-          <div class="dyn-sub" v-if="data.dynamic.hover_log?.length">
-            <div class="dyn-row" v-for="(h, i) in data.dynamic.hover_log" :key="'h' + i">
-              <span>悬停：鸟 #{{ h.bird_id }}</span>
-              <b>{{ fmt(h.t_hover, 's') }} 起 · {{ fmt(h.duration, 's') }}</b>
-            </div>
+        </template>
+        <template v-if="data?.metrics">
+          <div class="dynamic" style="margin-top: 6px">
+            <div class="dyn-row"><span>碰撞</span><b>{{ fmt(data.metrics.collision_count) }}</b></div>
+            <div class="dyn-row"><span>最大空速</span><b>{{ fmt(data.metrics.max_speed, 'm/s') }}</b></div>
+            <div class="dyn-row"><span>最大侧向加速度</span><b>{{ fmt(data.metrics.max_lat_accel, 'm/s²') }}</b></div>
+            <div class="dyn-row"><span>最大爬升 / 下降</span><b>{{ fmt(data.metrics.max_climb, 'm/s') }} / {{ fmt(data.metrics.max_descent, 'm/s') }}</b></div>
+            <div class="dyn-row"><span>平滑度</span><b>{{ fmt(data.metrics.smoothness) }} rad/m</b></div>
+            <div class="dyn-row"><span>最大风速（含地形）</span><b>{{ fmt(data.metrics.wind_max, 'm/s') }}</b></div>
+            <div class="dyn-row"><span>动力学可行</span><b :class="data.metrics.dynamic_ok ? 'ok' : 'bad'">{{ fmtBool(data.metrics.dynamic_ok) }}</b></div>
+            <div class="dyn-row"><span>风场可行</span><b :class="!data.metrics.wind_infeasible ? 'ok' : 'bad'">{{ data.metrics.wind_infeasible ? '否' : '是' }}</b></div>
+            <div class="dyn-row" v-if="data.outcome === 'RETURN'"><span>返航航迹</span><b>仅决策</b></div>
           </div>
-        </div>
-      </template>
-
-      <template v-if="data?.metrics">
-        <h3>运行约束</h3>
-        <div class="dynamic">
-          <div class="dyn-row"><span>碰撞</span><b>{{ fmt(data.metrics.collision_count) }}</b></div>
-          <div class="dyn-row"><span>最大空速</span><b>{{ fmt(data.metrics.max_speed, 'm/s') }}</b></div>
-          <div class="dyn-row"><span>最大侧向加速度</span><b>{{ fmt(data.metrics.max_lat_accel, 'm/s²') }}</b></div>
-          <div class="dyn-row"><span>最大爬升 / 下降</span><b>{{ fmt(data.metrics.max_climb, 'm/s') }} / {{ fmt(data.metrics.max_descent, 'm/s') }}</b></div>
-          <div class="dyn-row"><span>平滑度</span><b>{{ fmt(data.metrics.smoothness) }} rad/m</b></div>
-          <div class="dyn-row"><span>最大风速（含地形）</span><b>{{ fmt(data.metrics.wind_max, 'm/s') }}</b></div>
-          <div class="dyn-row"><span>动力学可行</span><b :class="data.metrics.dynamic_ok ? 'ok' : 'bad'">{{ fmtBool(data.metrics.dynamic_ok) }}</b></div>
-          <div class="dyn-row"><span>风场可行</span><b :class="!data.metrics.wind_infeasible ? 'ok' : 'bad'">{{ data.metrics.wind_infeasible ? '否' : '是' }}</b></div>
-          <div class="dyn-row" v-if="data.outcome === 'RETURN'"><span>返航航迹</span><b>仅决策</b></div>
-        </div>
-      </template>
+        </template>
+      </details>
 
       <h3>导出 / 历史</h3>
       <div class="btn-row">
@@ -358,7 +523,7 @@
             <b :class="h.outcome === 'COMPLETE' ? 'ok' : 'bad'">{{ h.outcomeLabel || h.outcome }}</b>
             <span>seed {{ h.seed }} · {{ h.planner }}</span>
           </div>
-          <div class="hist-meta">净空 {{ fmt(h.clearance, 'm') }} · 路径 {{ fmt(h.path, 'm') }} · 时间 {{ fmt(h.time, 's') }} · 能耗 {{ fmt(h.energy, 'Wh') }} · 电量 {{ fmt(h.battery, '%') }}</div>
+          <div class="hist-meta">净空 {{ fmt(h.clearance, 'm') }} · 路径 {{ fmt(h.path, 'm') }} · 时间 {{ fmt(h.time, 's') }} · 能耗 {{ fmt(h.energy, 'Wh') }} · 电量 {{ fmt(h.battery, '%') }} · 悬停 {{ fmt(h.hover, '') }}</div>
           <button class="mini" @click="rerunHistory(h)">重跑</button>
         </div>
         <button class="mini hist-clear" type="button" @click="clearCache">清除本机缓存</button>
@@ -392,7 +557,11 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import TopDownView from '../components/TopDownView.vue'
 import ProfileView from '../components/ProfileView.vue'
+import XrayPanel from '../components/XrayPanel.vue'
+import ComparePanel from '../components/ComparePanel.vue'
+import TourOverlay from '../components/TourOverlay.vue'
 import { buildConiferForest, setWindTime } from '../three/conifer.js'
+import { createXrayLayers } from '../three/xray.js'
 import { buildQuadrotor, animateQuadrotor } from '../three/quadrotor.js'
 import { createDustSystem } from '../three/dust.js'
 import { buildPlanShow } from '../three/planTrace.js'
@@ -401,6 +570,14 @@ import { makeAlpineSky } from '../three/sky.js'
 import { buildVillage } from '../three/buildings.js'
 import { makeBird } from '../three/birds.js'
 import { buildBirdMotion } from '../replay/birdMotion.js'
+import { buildExplain, buildTour } from '../replay/explain.js'
+import {
+  COMPARE_PLANNERS,
+  buildCompareTasks,
+  rowFromResult,
+  pathPoints,
+  summarizeCompare,
+} from '../replay/compare.js'
 import {
   buildPlayback,
   sampleAt,
@@ -493,8 +670,83 @@ const presets = [
   { id: 'planner25d', name: '2.5D 对照', patch: { planner: '2.5d' } },
 ]
 
+// Five curated "demonstration levels" (P2). The backend builds their structured
+// obstacle layouts; the frontend only shows the chips, tips and camera presets.
+const SCENARIO_PRESETS = [
+  { id: 'pass', name: '垭口穿越', focus: '3D 高度层与爬升' },
+  { id: 'forest', name: '密林走廊', focus: '净空约束与绕行' },
+  { id: 'village', name: '村落禁飞区', focus: '建筑圆柱与 NFZ' },
+  { id: 'birds', name: '飞鸟走廊', focus: '动态预测与悬停' },
+  { id: 'stress', name: '低电压力返航', focus: '失效保护决策' },
+]
+const SCENARIO_IDS = SCENARIO_PRESETS.map((s) => s.id)
+const qsScenario = QS.get('scenario')
+const scenarioId = ref(SCENARIO_IDS.includes(qsScenario) ? qsScenario : null)
+const qsMode = QS.get('mode')
+const mode = ref(
+  ['flight', 'xray', 'compare'].includes(qsMode) ? qsMode : scenarioId.value ? 'xray' : 'flight',
+)
+const explainModel = ref(null)
+const selectedSegment = ref(null)
+const selectedFinding = ref(null)
+const activeEventId = ref(null)
+const xrayLayers = reactive({
+  // "简洁" preset is the default: obstacles, route tube, min pin, direct line.
+  // Contours / clearance field / search cloud / bird predictions are opt-in via
+  // the 图层 tab (or the tour), so the first view stays readable.
+  contours: false, landmarks: true, rings: true, field: false,
+  corridor: true, pins: true, search: false, birds: true,
+})
+const XRAY_PRESETS = {
+  simple: { contours: false, landmarks: true, rings: true, field: false, corridor: true, pins: true, search: false, birds: true },
+  algo: { contours: false, landmarks: true, rings: true, field: true, corridor: true, pins: true, search: true, birds: true },
+  env: { contours: true, landmarks: true, rings: true, field: false, corridor: true, pins: true, search: false, birds: false },
+}
+function applyXrayPreset(name) {
+  const p = XRAY_PRESETS[name]
+  if (!p) return
+  Object.assign(xrayLayers, p)
+  applyXrayVisibility()
+}
+const drawer = ref(null)
+const tipsOpen = ref(false)
+const xrayDockTab = ref('top')
+const xrayDockOpen = ref(typeof window !== 'undefined' ? window.innerWidth >= 1360 : true)
+const xray = reactive({ ready: false, error: '' })
+const tour = reactive({ active: false, index: 0, steps: [], timer: 0 })
+const compare = reactive({
+  loading: false,
+  error: '',
+  rows: [],
+  activeFactors: [],
+  summary: null,
+})
+
 const safetyThreshold = computed(() => (Number(form.safety) + 0.5).toFixed(1))
 const sensorMin = computed(() => Math.round(data.value?.safety?.sensor_min ?? 22))
+const scenarioMeta = computed(() => data.value?.scenario || null)
+const scenarioTips = computed(() => scenarioMeta.value?.tips || [])
+const activeScenarioName = computed(() => {
+  if (scenarioId.value) return SCENARIO_PRESETS.find((s) => s.id === scenarioId.value)?.name || scenarioMeta.value?.name || ''
+  return scenarioMeta.value?.name || ''
+})
+const isXray = computed(() => mode.value === 'xray')
+const tourStep = computed(() => tour.steps[tour.index] || null)
+const xrayCurrent = computed(() => (replay.active ? playSample.value : null))
+const xrayDockBirds = computed(() => (replay.active ? replayBirds.value : []))
+const currentEventId = computed(() => {
+  if (!replay.active || !explainModel.value) return null
+  const t = Number(playT.value) || 0
+  let best = null
+  for (const ev of explainModel.value.events || []) {
+    const t0 = Number(ev.t) || 0
+    const t1 = ev.tEnd != null ? Number(ev.tEnd) : t0 + 1.5
+    if (t >= t0 - 0.6 && t <= Math.max(t1, t0) + 0.4) {
+      if (!best || t0 >= best.t0) best = { id: ev.id, t0 }
+    }
+  }
+  return best?.id || null
+})
 
 function randomSeed() {
   form.seed = Math.floor(100000 + Math.random() * 900000)
@@ -513,8 +765,58 @@ function loadPreset(id) {
   return true
 }
 
+function toggleDrawer(side) {
+  drawer.value = drawer.value === side ? null : side
+}
+
+function onScenarioSelect(ev) {
+  const v = ev?.target?.value
+  if (v) applyScenario(v)
+  else applyFreeScene()
+}
+
 function applyPreset(id) {
-  if (loadPreset(id)) runPlan()
+  if (loadPreset(id)) {
+    drawer.value = null
+    scenarioId.value = null
+    mode.value = 'flight'
+    clearSelection()
+    clearCompareGroup()
+    stopTour()
+    runPlan()
+  }
+}
+
+function applyScenario(id) {
+  if (!SCENARIO_IDS.includes(id)) return
+  drawer.value = null
+  tipsOpen.value = false
+  // A level owns its layout; reset the free-scene form first so a previous
+  // "强风 / 2.5D / 无禁飞区" preset cannot bleed into the level (planner, wind,
+  // NFZ are request overrides allowed on top of a scenario).
+  Object.assign(form, DEFAULTS)
+  form.nfz = DEFAULT_NFZ()
+  form.nfzOn = true
+  start.value = null
+  goal.value = null
+  scenarioId.value = id
+  mode.value = 'xray'
+  viewMode.value = 'global'
+  clearSelection()
+  clearCompareGroup()
+  stopTour()
+  runPlan()
+}
+
+function applyFreeScene() {
+  drawer.value = null
+  tipsOpen.value = false
+  scenarioId.value = null
+  mode.value = 'flight'
+  clearSelection()
+  clearCompareGroup()
+  stopTour()
+  runPlan()
 }
 
 function resetParams() {
@@ -522,6 +824,12 @@ function resetParams() {
   form.nfz = DEFAULT_NFZ()
   start.value = null
   goal.value = null
+  drawer.value = null
+  scenarioId.value = null
+  mode.value = 'flight'
+  clearSelection()
+  clearCompareGroup()
+  stopTour()
   runPlan()
 }
 
@@ -535,6 +843,15 @@ function applyQueryOverrides(qp) {
   }
   if (qp.has('planner') && ['3d', '2.5d'].includes(qp.get('planner'))) form.planner = qp.get('planner')
   if (qp.has('nfzOn')) form.nfzOn = !['0', 'false', 'off'].includes(qp.get('nfzOn'))
+  if (qp.has('scenario')) {
+    const s = qp.get('scenario')
+    scenarioId.value = SCENARIO_IDS.includes(s) ? s : null
+  }
+  if (qp.has('mode')) {
+    const m = qp.get('mode')
+    if (['flight', 'xray', 'compare'].includes(m)) mode.value = m
+    else if (scenarioId.value) mode.value = 'xray'
+  }
 }
 
 let scene, camera, renderer, controls, raycaster
@@ -547,6 +864,9 @@ let directGroup = null
 let rockProto = null
 let rockGroup = null
 let nfzGroup = null
+let nfzFadeItems = []
+let xrayCtl = null
+let compareGroup = null
 let treeProto = null
 const treeLoadState = ref('loading') // loading | ok | fallback
 let treeLoadAttempt = 0
@@ -730,7 +1050,11 @@ function makeLabel(text, x, y, z, color = '#122631') {
   ctx.strokeStyle = color
   ctx.lineWidth = 2
   ctx.lineJoin = 'round'
-  ctx.font = 'bold 31px Microsoft YaHei'
+  // Auto-shrink long captions so titles like "最小净空 9.19 m · 树 #3" never clip
+  // in the fixed 256 px pill; short labels keep the original 31 px weight.
+  const chars = [...String(text)].length
+  const fontSize = chars <= 7 ? 31 : Math.max(15, Math.floor((31 * 7) / chars))
+  ctx.font = `bold ${fontSize}px Microsoft YaHei`
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   // stroke + fill keeps small labels legible after mip-downsampling
@@ -743,6 +1067,7 @@ function makeLabel(text, x, y, z, color = '#122631') {
   sp.position.set(x, y, z)
   sp.scale.set(28, 7, 1)
   sp.renderOrder = 40
+  sp.userData.labelSprite = true
   return sp
 }
 
@@ -878,6 +1203,8 @@ function initScene() {
       renderer.setSize(host.clientWidth, host.clientHeight)
     }
     setWindTime(now / 1000)
+    updateNfzFade()
+    updateDynamicLabelScale()
     // moving drone/birds need fresh shadows; paused/static frames and frames
     // hidden under the opaque top/profile overlay reuse the cached shadow map
     if (replay.active && replay.playing && !covering && now - shadowLastAt > 90) {
@@ -886,7 +1213,45 @@ function initScene() {
     }
     renderer.render(scene, camera)
   }
+  window.__uavDebug = debugState
+  window.__uavToggle = debugToggle
   loop()
+}
+
+function debugState() {
+  return {
+    mode: mode.value,
+    replay: replay.active,
+    replayView: replay.view,
+    tour: tour.active,
+    loading: loading.value,
+    dataScenario: data.value?.scenario?.id || null,
+    dataOutcome: data.value?.outcome || null,
+    dataSeed: data.value?.seed ?? null,
+    selectedSegment: selectedSegment.value,
+    selectedFinding: selectedFinding.value?.title || null,
+    explain: !!explainModel.value,
+    compareRows: compare.rows.length,
+    path: pathGroup ? pathGroup.children.map((c) => ({ t: c.type, mesh: !!c.isMesh, vis: c.visible, geo: c.geometry?.type || '' })) : null,
+    searchBase: searchGroup ? !!searchGroup.visible : null,
+    direct: !!directGroup?.visible,
+    marker: !!markerGroup?.visible,
+    trail: !!droneTrail?.visible,
+    xray: xrayCtl
+      ? Object.fromEntries(Object.entries(xrayCtl.groups).map(([k, g]) => [k, !!g.visible]))
+      : null,
+    xraySel: xrayCtl?.groups?.selection ? xrayCtl.groups.selection.children.map((c) => c.type) : null,
+  }
+}
+function debugToggle(name) {
+  const map = {
+    path: pathGroup, trail: droneTrail, direct: directGroup, marker: markerGroup,
+    xrayroot: xrayCtl?.root, corridor: xrayCtl?.groups?.corridor, selection: xrayCtl?.groups?.selection,
+    rings: xrayCtl?.groups?.rings, contours: xrayCtl?.groups?.contours, landmarks: xrayCtl?.groups?.landmarks,
+  }
+  const g = map[name]
+  if (g) g.visible = !g.visible
+  return g ? g.visible : null
 }
 
 function markShadowsDirty() {
@@ -1450,14 +1815,14 @@ function makeNfzWallTexture() {
   cv.height = 256
   const ctx = cv.getContext('2d')
   const g = ctx.createLinearGradient(0, 256, 0, 0)
-  g.addColorStop(0, 'rgba(255,110,110,0.42)')
-  g.addColorStop(0.35, 'rgba(255,110,110,0.16)')
-  g.addColorStop(1, 'rgba(255,130,130,0.03)')
+  g.addColorStop(0, 'rgba(255,110,110,0.24)')
+  g.addColorStop(0.35, 'rgba(255,110,110,0.10)')
+  g.addColorStop(1, 'rgba(255,130,130,0.02)')
   ctx.fillStyle = g
   ctx.fillRect(0, 0, 512, 256)
   // horizontal scan bands
   for (let y = 10; y < 256; y += 26) {
-    ctx.fillStyle = `rgba(255,170,160,${y < 100 ? 0.22 : 0.1})`
+    ctx.fillStyle = `rgba(255,170,160,${y < 100 ? 0.13 : 0.06})`
     ctx.fillRect(0, y, 512, 2)
   }
   // vertical fence posts / dashed grid
@@ -1472,63 +1837,130 @@ function makeNfzWallTexture() {
   return tex
 }
 
+// In close replay shots, world-scaled sprite pills (map labels, X-ray pins,
+// direct-conflict markers) would fill the screen. Scale them to a constant
+// on-screen size while replaying in X-ray; restore their design size elsewhere.
+function updateDynamicLabelScale() {
+  if (!camera) return
+  const replayClose = replay.active && mode.value === 'xray'
+  const active = replayClose || mode.value === 'xray' || mode.value === 'compare'
+  // Close chase: constant ~30 px pills. Scenario overview/compare camera: scale
+  // with distance (smaller than the design size) so dense level annotations do
+  // not pile up. Flight mode keeps the original cartographic label sizes.
+  const k = replayClose ? 0.024 : 0.0115
+  const lo = replayClose ? 0.6 : 1.0
+  const hi = replayClose ? 6.5 : 4.4
+  const roots = [xrayCtl?.root, directGroup, markerGroup, compareGroup, nfzGroup]
+  // Natural bird model labels ("鸟 #1") duplicate the X-ray prediction tags and
+  // stack up in the narrow corridor; hide them in X-ray/compare overview. In
+  // flight replay syncReplayBirds owns their visibility, so leave that path alone.
+  if (birdGroup && !replay.active) {
+    birdGroup.traverse((o) => {
+      if (o.isSprite && o.userData.labelSprite) o.visible = !active
+      else if (o.isSprite && !o.userData.labelSprite) o.visible = !active
+    })
+  }
+  for (const root of roots) {
+    if (!root) continue
+    root.traverse((o) => {
+      if (!o.isSprite || !o.userData.labelSprite) return
+      if (!o.userData.baseScale) o.userData.baseScale = [o.scale.x, o.scale.y]
+      if (active) {
+        const d = camera.position.distanceTo(o.position)
+        const h = clampNum(d * k, lo, hi)
+        o.scale.set(h * 4, h, 1)
+        o.userData.dynamicLabel = true
+      } else if (o.userData.dynamicLabel) {
+        const [bx, by] = o.userData.baseScale
+        o.scale.set(bx, by, 1)
+        o.userData.dynamicLabel = false
+      }
+    })
+  }
+}
+
 function buildNFZ(zones) {
   if (nfzGroup) {
     nfzGroup.userData?.wallTex?.dispose()
     disposeGroup(nfzGroup)
     nfzGroup = null
   }
+  nfzFadeItems = []
   if (!zones || !zones.length || !scene) return
   nfzGroup = new THREE.Group()
   const wallTex = makeNfzWallTexture()
   nfzGroup.userData.wallTex = wallTex
-  const NFZ_H = 70
+  // v4.9: a no-fly zone should read as a boundary + ground footprint, not a
+  // giant red column swallowing the route. Walls are low-opacity and fade with
+  // camera distance; the ground fill/ring carries the semantic.
+  const NFZ_H = 54
   for (const [x, z, r] of zones) {
     const y = terrainAt(x, z)
-    const cyl = new THREE.Mesh(
-      new THREE.CylinderGeometry(r, r, NFZ_H, 48, 1, true),
-      new THREE.MeshBasicMaterial({
-        map: wallTex,
-        color: 0xffb3aa,
-        transparent: true,
-        opacity: 0.8,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
-    )
+    const wallMat = new THREE.MeshBasicMaterial({
+      map: wallTex,
+      color: 0xffb3aa,
+      transparent: true,
+      opacity: 0.48,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+    const cyl = new THREE.Mesh(new THREE.CylinderGeometry(r, r, NFZ_H, 48, 1, true), wallMat)
     cyl.position.set(x, y + NFZ_H / 2, z)
+    cyl.renderOrder = 2
     nfzGroup.add(cyl)
+    nfzFadeItems.push({ mat: wallMat, base: 0.48, pos: new THREE.Vector3(x, y + NFZ_H / 2, z) })
 
-    // ground boundary rings
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(Math.max(1, r - 0.9), r, 64),
-      new THREE.MeshBasicMaterial({ color: 0xff6b6b, side: THREE.DoubleSide, transparent: true, opacity: 0.85, depthWrite: false })
-    )
+    // ground footprint: soft fill + crisp boundary ring
+    const fillMat = new THREE.MeshBasicMaterial({
+      color: 0xff9b90, side: THREE.DoubleSide, transparent: true, opacity: 0.07, depthWrite: false,
+    })
+    const fill = new THREE.Mesh(new THREE.CircleGeometry(Math.max(1, r), 64), fillMat)
+    fill.rotation.x = -Math.PI / 2
+    fill.position.set(x, y + 0.85, z)
+    fill.renderOrder = 2
+    nfzGroup.add(fill)
+    nfzFadeItems.push({ mat: fillMat, base: 0.07, pos: new THREE.Vector3(x, y, z) })
+
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0xf06f68, side: THREE.DoubleSide, transparent: true, opacity: 0.72, depthWrite: false })
+    const ring = new THREE.Mesh(new THREE.RingGeometry(Math.max(1, r - 0.9), r, 64), ringMat)
     ring.rotation.x = -Math.PI / 2
-    ring.position.set(x, y + 1.1, z)
+    ring.position.set(x, y + 1.0, z)
+    ring.renderOrder = 3
     nfzGroup.add(ring)
+    nfzFadeItems.push({ mat: ringMat, base: 0.72, pos: new THREE.Vector3(x, y, z) })
+
+    const innerMat = new THREE.MeshBasicMaterial({ color: 0xff9b8d, side: THREE.DoubleSide, transparent: true, opacity: 0.26, depthWrite: false })
     const inner = new THREE.Mesh(
       new THREE.RingGeometry(Math.max(0.5, r - 2.0), Math.max(0.8, r - 1.4), 64),
-      new THREE.MeshBasicMaterial({ color: 0xff9b8d, side: THREE.DoubleSide, transparent: true, opacity: 0.35, depthWrite: false })
+      innerMat,
     )
     inner.rotation.x = -Math.PI / 2
-    inner.position.set(x, y + 1.1, z)
+    inner.position.set(x, y + 1.0, z)
     nfzGroup.add(inner)
 
-    // top rim so the visual volume reads as a cylinder
-    const top = new THREE.Mesh(
-      new THREE.RingGeometry(Math.max(1, r - 0.9), r, 64),
-      new THREE.MeshBasicMaterial({ color: 0xff9b90, side: THREE.DoubleSide, transparent: true, opacity: 0.3, depthWrite: false })
-    )
+    // thin top rim keeps the volume readable without a solid wall of red
+    const topMat = new THREE.MeshBasicMaterial({ color: 0xff9b90, side: THREE.DoubleSide, transparent: true, opacity: 0.18, depthWrite: false })
+    const top = new THREE.Mesh(new THREE.RingGeometry(Math.max(1, r - 0.9), r, 64), topMat)
     top.rotation.x = -Math.PI / 2
     top.position.set(x, y + NFZ_H, z)
     nfzGroup.add(top)
+    nfzFadeItems.push({ mat: topMat, base: 0.18, pos: new THREE.Vector3(x, y + NFZ_H, z) })
 
-    const lb = makeLabel('禁飞区', x, y + NFZ_H + 6, z, '#7e1f2f')
-    lb.scale.set(24, 6, 1)
+    const lb = makeLabel('禁飞区', x, y + NFZ_H + 4, z, '#8a3434')
+    lb.scale.set(18, 4.5, 1)
     nfzGroup.add(lb)
   }
   scene.add(nfzGroup)
+}
+
+function updateNfzFade() {
+  if (!nfzFadeItems.length || !camera) return
+  const boost = mode.value === 'xray' ? 1.15 : 1
+  for (const it of nfzFadeItems) {
+    const d = camera.position.distanceTo(it.pos)
+    const f = clampNum(1.35 - (d - 70) / 220, 0.44, 1)
+    it.mat.opacity = it.base * boost * f
+  }
 }
 
 function hitsStaticObstacle(x, y, z) {
@@ -1568,6 +2000,8 @@ function buildDirect() {
       break
     }
   }
+  const ex = explainModel.value?.direct
+  if (ex) hit = ex.hit || null
 
   const geo = new THREE.BufferGeometry().setFromPoints([
     new THREE.Vector3(s[0], sy, s[1]),
@@ -1588,7 +2022,18 @@ function buildDirect() {
     hm.position.set(hit[0], hit[1], hit[2])
     hm.renderOrder = 16
     directGroup.add(hm)
-    const label = makeLabel('直飞会撞', hit[0], hit[1] + 9, hit[2], '#7e1f2f')
+    let text = '直飞会撞'
+    if (ex) {
+      if (ex.blockedBy === 'NFZ') text = '直飞穿越禁飞区'
+      else if (ex.blockedBy === 'TERRAIN') text = '直飞撞山'
+      else if (ex.blockedBy === 'TREE' || ex.blockedBy === 'BUILDING') {
+        const mc = Number(ex.minClearance)
+        text = Number.isFinite(mc) ? `直飞冲突 · 净空 ${mc.toFixed(1)} m` : '直飞会撞'
+      } else if (Number.isFinite(Number(ex.minClearance))) {
+        text = `直飞冲突 · 净空 ${Number(ex.minClearance).toFixed(1)} m`
+      }
+    }
+    const label = makeLabel(text, hit[0], hit[1] + 9, hit[2], '#7e1f2f')
     label.scale.set(32, 8, 1)
     directGroup.add(label)
   }
@@ -1887,7 +2332,7 @@ function applyReplayFrame(dt, snap = false, forceUi = false) {
   }
   syncReplayBirds(t, { dt: dtEff, snap: snapFlight })
 
-  if (replay.auto && replayCues.length) {
+  if (replay.auto && replayCues.length && mode.value !== 'xray') {
     const cue = cueAt(replayCues, t)
     if (cue && replay.view !== cue.view) replay.view = cue.view
   }
@@ -2118,7 +2563,7 @@ function skipPlanning() {
   if (planning.active) finishPlanning()
 }
 
-function startReplay({ t = 0, playing = true, view = null, preserveSaved = false } = {}) {
+function startReplay({ t = 0, playing = true, view = null, preserveSaved = false, selectAt = null } = {}) {
   if (!canReplay.value) return
   if (replay.active) stopReplay()
   playbackModel = buildPlayback(data.value)
@@ -2140,8 +2585,9 @@ function startReplay({ t = 0, playing = true, view = null, preserveSaved = false
   replayFlight.initialized = false
   replayFlight.camHeading = 0
   replayCamFov = 42
-  replay.auto = !view && !REDUCED_MOTION
-  replay.view = view || (replay.auto ? (cueAt(replayCues, startT)?.view ?? 'chase') : 'chase')
+  const xrayNow = mode.value === 'xray'
+  replay.auto = !xrayNow && !view && !REDUCED_MOTION
+  replay.view = view || (xrayNow ? 'chase' : replay.auto ? (cueAt(replayCues, startT)?.view ?? 'chase') : 'chase')
   replay.playing = playing && startT < replay.duration - 0.01
   if (!preserveSaved) {
     savedViewMode = viewMode.value
@@ -2163,6 +2609,8 @@ function startReplay({ t = 0, playing = true, view = null, preserveSaved = false
   if (markerGroup) markerGroup.visible = false
   if (droneGroup) droneGroup.visible = true
   if (droneTrail) droneTrail.visible = true
+  if (xrayNow) syncReplayGroups()
+  if (xrayNow && selectAt !== null && selectAt !== undefined) applyDefaultSelection({ atTime: startT })
   replaySnapCam = true
   replayLastUi = 0
   applyReplayFrame(0, true, true)
@@ -2171,6 +2619,7 @@ function startReplay({ t = 0, playing = true, view = null, preserveSaved = false
 
 function stopReplay() {
   if (!replay.active) return
+  if (tour.active) stopTour()
   replay.active = false
   replay.playing = false
   if (droneGroup) droneGroup.visible = false
@@ -2194,6 +2643,7 @@ function stopReplay() {
   if (sceneDecor) sceneDecor.visible = true
   replayFlight.initialized = false
   replaySnapCam = true
+  applyXrayVisibility()
   markShadowsDirty()
 }
 
@@ -2207,7 +2657,7 @@ function toggleReplayPlay() {
     replayTime = 0
     replaySnapCam = true
     replayFlight.initialized = false
-    if (replay.auto && replayCues.length) {
+    if (replay.auto && replayCues.length && mode.value !== 'xray') {
       const cue = cueAt(replayCues, 0)
       if (cue) replay.view = cue.view
     }
@@ -2222,7 +2672,7 @@ function seekReplay(t) {
   replay.playing = false
   replaySnapCam = true
   replayFlight.initialized = false
-  if (replay.auto && replayCues.length) {
+  if (replay.auto && replayCues.length && mode.value !== 'xray') {
     const cue = cueAt(replayCues, replayTime)
     if (cue) replay.view = cue.view
   }
@@ -2263,7 +2713,139 @@ function setCamera(kind) {
   controls.update()
 }
 
+function syncScenarioResult(json) {
+  if (json?.scenario?.id) scenarioId.value = json.scenario.id
+  const p = json?.params
+  if (!p) return
+  if (Number.isFinite(Number(p.seed))) form.seed = Number(p.seed)
+  if (Number.isFinite(Number(p.trees))) form.trees = Number(p.trees)
+  if (Number.isFinite(Number(p.buildings))) form.buildings = Number(p.buildings)
+  if (Number.isFinite(Number(p.birds))) form.birds = Number(p.birds)
+  if (p.planner === '3d' || p.planner === '2.5d') form.planner = p.planner
+  if (Number.isFinite(Number(p.safety))) form.safety = Number(p.safety)
+  if (Number.isFinite(Number(p.agl))) form.agl = Number(p.agl)
+  if (Number.isFinite(Number(p.wind_speed))) form.wind = Number(p.wind_speed)
+  if (Number.isFinite(Number(p.wind_dir))) form.windDir = Number(p.wind_dir)
+  if (Number.isFinite(Number(p.battery_soc))) form.battery = Math.round(Number(p.battery_soc) * 100)
+  if (Number.isFinite(Number(p.perception_range))) form.perception = Number(p.perception_range)
+  if (Array.isArray(p.nfz)) {
+    form.nfz = p.nfz.map(([x, z, r]) => ({ x: Number(x), z: Number(z), r: Number(r) }))
+    form.nfzOn = form.nfz.length > 0
+  }
+  const cam = json?.scenario?.camera
+  if (cam && Array.isArray(cam.pos) && Array.isArray(cam.target) && camera && controls) {
+    // Scenario cameras are authored for a close hero shot (village is only 85 m
+    // from its target — inside the houses). Static review needs an overview of
+    // the whole obstacle structure, so keep the viewing direction but pull the
+    // camera out to at least 270 m from the target.
+    const tx = Number(cam.target[0])
+    const ty = Number(cam.target[1])
+    const tz = Number(cam.target[2])
+    let px = Number(cam.pos[0])
+    let py = Number(cam.pos[1])
+    let pz = Number(cam.pos[2])
+    if ([tx, ty, tz, px, py, pz].every(Number.isFinite)) {
+      const dx = px - tx
+      const dy = py - ty
+      const dz = pz - tz
+      const d = Math.hypot(dx, dy, dz) || 1
+      const minD = 270
+      if (d < minD) {
+        const k = minD / d
+        px = tx + dx * k
+        py = ty + dy * k + (minD - d) * 0.22
+        pz = tz + dz * k
+      }
+      camera.position.set(px, py, pz)
+      controls.target.set(tx, ty, tz)
+      camera.lookAt(controls.target)
+      controls.update()
+    }
+  }
+}
+
+function buildExplainModel(json) {
+  stopTour()
+  selectedSegment.value = null
+  selectedFinding.value = null
+  activeEventId.value = null
+  xray.error = ''
+  try {
+    const threshold = Number(json?.safety?.effective ?? (Number(json?.params?.safety ?? form.safety) + 0.5))
+    const agl = Number(json?.params?.agl ?? form.agl)
+    explainModel.value = buildExplain(json, { safetyThreshold: threshold, agl })
+  } catch (e) {
+    console.warn('[explain] analysis build failed:', e)
+    explainModel.value = null
+    xray.error = String(e?.message || e)
+  }
+}
+
+function rebuildXray() {
+  if (xrayCtl) {
+    xrayCtl.dispose()
+    xrayCtl = null
+  }
+  xray.ready = false
+  if (!scene || !data.value || !explainModel.value) return
+  try {
+    xrayCtl = createXrayLayers({
+      scene,
+      result: data.value,
+      explain: explainModel.value,
+      terrainAt,
+      makeLabel,
+      safetyThreshold: Number(explainModel.value.threshold ?? (Number(form.safety) + 0.5)),
+    })
+    xray.ready = true
+    applyXrayVisibility()
+    xrayCtl.setSelectedSegment(selectedSegment.value)
+  } catch (e) {
+    console.warn('[xray] overlay build failed:', e)
+    xray.error = String(e?.message || e)
+    xrayCtl = null
+  }
+}
+
+function applyXrayVisibility() {
+  const on = mode.value === 'xray' && !planning.active
+  const cmp = mode.value === 'compare' && !planning.active
+  const closeReplay = on && replay.active
+  // In the close chase camera the 5.5 m safety tube would wrap the camera, the
+  // danger field would tint the ground and pins/search would clutter the frame;
+  // these overview layers are shown in static review and the tour's overview
+  // steps instead. Contours, obstacle rings, landmark tags and bird predictions
+  // remain in close replay (labels auto-scale below).
+  const closeHidden = closeReplay ? new Set(['corridor', 'field', 'pins', 'search', 'birds', 'landmarks']) : null
+  // The route tube is 1.1 m wide and the chase camera sits on the route, so in
+  // close X-ray replay it would wrap the lens; keep only the thin behaviour-
+  // coloured trajectory line there (full tube returns in overview).
+  if (pathGroup) {
+    pathGroup.traverse((o) => {
+      if (o.isMesh) o.visible = !(replay.active && mode.value === 'xray')
+    })
+  }
+  if (xrayCtl) {
+    xrayCtl.root.visible = on
+    for (const k of Object.keys(xrayLayers)) {
+      const visible = on && !!xrayLayers[k] && !(closeHidden && closeHidden.has(k))
+      xrayCtl.setLayer(k, visible)
+    }
+    xrayCtl.setLayer('selection', on)
+  }
+  if (compareGroup) compareGroup.visible = cmp
+  if (!replay.active) {
+    if (pathGroup) pathGroup.visible = !cmp
+    // In X-ray the base planning search cloud would always show; the 搜索采样
+    // layer in xray.js is the explicit, toggleable/tour-controlled version.
+    if (searchGroup) searchGroup.visible = !cmp && mode.value !== 'xray'
+    if (markerGroup) markerGroup.visible = true
+  }
+  if (directGroup) directGroup.visible = !planning.active && !cmp && (mode.value === 'xray' || !replay.active)
+}
+
 function renderResult(json) {
+  syncScenarioResult(json)
   buildTerrain(json.terrain.heights)
   buildTrees(json.trees)
   buildBuildings(json.buildings)
@@ -2274,9 +2856,18 @@ function renderResult(json) {
   buildTrajectory(json.timeline, json.decision?.segments)
   buildMarkers()
   buildSearch(json.search)
+  buildExplainModel(json)
   buildDirect()
   if (rockProto) scatterRocks()
   markShadowsDirty()
+  rebuildXray()
+  compare.rows = []
+  compare.summary = null
+  clearCompareGroup()
+  applyXrayVisibility()
+  if (mode.value === 'xray' && selectedSegment.value == null && selectedFinding.value == null) {
+    applyDefaultSelection()
+  }
 
   // reveal the final path after the search animation (unless replay took over)
   if (pathGroup) {
@@ -2284,9 +2875,472 @@ function renderResult(json) {
     if (pathRevealTimer) clearTimeout(pathRevealTimer)
     pathRevealTimer = setTimeout(() => {
       pathRevealTimer = 0
-      if (pathGroup && !replay.active) pathGroup.visible = true
+      if (pathGroup && !replay.active) pathGroup.visible = mode.value !== 'compare'
     }, 1500)
   }
+}
+
+function isEventNow(ev) {
+  if (!ev) return false
+  const t = Number(playT.value) || 0
+  const t0 = Number(ev.t) || 0
+  const t1 = ev.tEnd != null ? Number(ev.tEnd) : t0 + 1.6
+  return t >= t0 - 0.8 && t <= Math.max(t1, t0) + 0.8
+}
+
+// ---------------------------------------------------------------------------
+// Review / X-ray / compare / tour orchestration
+// ---------------------------------------------------------------------------
+function clearSelection() {
+  selectedSegment.value = null
+  selectedFinding.value = null
+  activeEventId.value = null
+  if (xrayCtl) xrayCtl.setSelectedSegment(null)
+}
+
+function pickDefaultSegment() {
+  const segs = explainModel.value?.segments || []
+  if (!segs.length) return null
+  const s = segs.find((x) => ['DETOUR', 'CLIMB', 'RETURN'].includes(x.behavior)) || segs[0]
+  return s.index ?? segs.indexOf(s)
+}
+
+function pickSegmentAt(t) {
+  const segs = explainModel.value?.segments || []
+  if (!segs.length) return null
+  const s = segs.find((x) => t >= x.t0 - 0.3 && t <= x.t1 + 0.3)
+  if (s) return s.index ?? segs.indexOf(s)
+  return pickDefaultSegment()
+}
+
+function applyDefaultSelection({ atTime = null } = {}) {
+  const ex = explainModel.value
+  if (!ex) return
+  // A RETURN / unresolved HOVER outcome is explained best by its failure/hover
+  // finding, not by the first detour segment along the nominal route.
+  if (ex.outcome === 'RETURN') {
+    const f = (ex.findings || []).find((x) => x.kind === 'failure')
+    if (f) {
+      selectedSegment.value = null
+      selectedFinding.value = f
+      activeEventId.value = null
+      if (xrayCtl) xrayCtl.setSelectedSegment(null)
+      return
+    }
+  }
+  if (ex.outcome === 'HOVER') {
+    const f = (ex.findings || []).find((x) => x.kind === 'hover')
+    if (f) {
+      selectedSegment.value = null
+      selectedFinding.value = f
+      activeEventId.value = null
+      if (xrayCtl) xrayCtl.setSelectedSegment(null)
+      return
+    }
+  }
+  const idx = atTime != null ? pickSegmentAt(atTime) : pickDefaultSegment()
+  if (idx != null) selectSegment(idx)
+}
+
+function selectSegment(i) {
+  if (i == null) return
+  if (tour.active) stopTour()
+  selectedSegment.value = Number(i)
+  selectedFinding.value = null
+  activeEventId.value = null
+  if (xrayCtl) xrayCtl.setSelectedSegment(selectedSegment.value)
+}
+
+function selectEvent(ev) {
+  if (!ev) return
+  if (tour.active) stopTour()
+  activeEventId.value = ev.id || null
+  if (ev.segmentIndex != null) {
+    selectedSegment.value = Number(ev.segmentIndex)
+    selectedFinding.value = null
+    if (xrayCtl) xrayCtl.setSelectedSegment(selectedSegment.value)
+  } else {
+    selectedSegment.value = null
+    selectedFinding.value = {
+      id: ev.id,
+      title: ev.title || ev.short || '事件',
+      detail: ev.short || ev.title || '',
+      kind: ev.kind || 'default',
+      strength: ev.importance || 'mid',
+      anchor: ev.anchor || { t: ev.t },
+    }
+    if (xrayCtl) xrayCtl.setSelectedSegment(null)
+  }
+  if (mode.value === 'xray' && replay.active && Number.isFinite(Number(ev.t))) {
+    if (ev.tEnd != null && replaysHoverWindow(ev)) {
+      // hover events: jump to the middle so the bird pass is visible
+      seekReplay((Number(ev.t) + Number(ev.tEnd)) / 2)
+    } else {
+      seekReplay(Number(ev.t))
+    }
+  }
+}
+
+function replaysHoverWindow(ev) {
+  return ev.kind === 'hover' && Number.isFinite(Number(ev.tEnd)) && Number(ev.tEnd) > Number(ev.t)
+}
+
+function selectFinding(f) {
+  if (!f) return
+  if (tour.active) stopTour()
+  selectedFinding.value = f
+  selectedSegment.value = null
+  activeEventId.value = null
+  if (xrayCtl) xrayCtl.setSelectedSegment(null)
+  if (mode.value === 'xray' && replay.active) {
+    const t = f.anchor?.t ?? f.t
+    if (Number.isFinite(Number(t))) seekReplay(Number(t))
+  }
+}
+
+function toggleXrayLayer(key) {
+  if (!(key in xrayLayers)) return
+  xrayLayers[key] = !xrayLayers[key]
+  applyXrayVisibility()
+}
+
+function syncReplayGroups() {
+  if (!replay.active) return
+  const xr = mode.value === 'xray'
+  if (xr) {
+    replay.auto = false
+    replay.view = 'chase'
+  }
+  if (pathGroup) pathGroup.visible = xr
+  if (directGroup) directGroup.visible = xr
+  if (markerGroup) markerGroup.visible = xr
+  if (searchGroup) searchGroup.visible = false
+  if (sceneDecor) sceneDecor.visible = false
+  applyXrayVisibility()
+}
+
+function setMode(next) {
+  if (planning.active || next === mode.value) return
+  if (next === 'compare') {
+    if (!data.value) return
+    stopTour()
+    clearSelection()
+    if (replay.active) stopReplay()
+    viewMode.value = 'global'
+    mode.value = 'compare'
+    clearCompareGroup()
+    applyXrayVisibility()
+    runCompare()
+    return
+  }
+  if (next === 'xray') {
+    if (mode.value === 'compare') clearCompareGroup()
+    if (!replay.active) viewMode.value = 'global'
+    mode.value = 'xray'
+    if (replay.active) {
+      syncReplayGroups()
+    }
+    if (explainModel.value && selectedSegment.value == null && selectedFinding.value == null) {
+      applyDefaultSelection({ atTime: replay.active ? replayTime : null })
+    }
+    applyXrayVisibility()
+    return
+  }
+  // back to realistic flight mode
+  if (mode.value === 'compare') clearCompareGroup()
+  stopTour()
+  mode.value = 'flight'
+  applyXrayVisibility()
+  if (replay.active) {
+    replay.auto = !REDUCED_MOTION
+    if (replay.auto && replayCues.length) {
+      const cue = cueAt(replayCues, replayTime)
+      if (cue) replay.view = cue.view
+    }
+    syncReplayGroups()
+    if (pathGroup) pathGroup.visible = false
+    if (directGroup) directGroup.visible = false
+    if (markerGroup) markerGroup.visible = false
+    if (searchGroup) searchGroup.visible = false
+    if (sceneDecor) sceneDecor.visible = false
+  }
+}
+
+// ---- guided 30 s tour ------------------------------------------------------
+function clearTourTimer() {
+  if (tour.timer) {
+    clearTimeout(tour.timer)
+    tour.timer = 0
+  }
+}
+
+function stopTour() {
+  clearTourTimer()
+  tour.active = false
+  tour.index = 0
+}
+
+function enterTourStep(i) {
+  clearTourTimer()
+  if (!tour.steps.length) return
+  const idx = Math.max(0, Math.min(tour.steps.length - 1, i))
+  const step = tour.steps[idx]
+  const wasActive = tour.active
+  if (mode.value !== 'xray') mode.value = 'xray'
+  const t = Math.max(0, Number(step.t) || 0)
+  const stepId = String(step.id || '')
+  // Overview steps (environment / direct line / search) are shown as a static
+  // panorama with all X-ray layers (field, corridor, pins, search, direct).
+  // From the route step onward the close replay camera takes over.
+  const replayStep = canReplay.value && t > 0.5
+  // The tour doubles as a layer story: environment adds contours, the search
+  // step adds samples + clearance field, then close replay returns to "simple".
+  if (replayStep) applyXrayPreset('simple')
+  else if (/environment/.test(stepId)) applyXrayPreset('env')
+  else if (/search/.test(stepId)) applyXrayPreset('algo')
+  else applyXrayPreset('simple')
+  const fs = explainModel.value?.findings || []
+  if (replayStep) {
+    if (!replay.active) startReplay({ t, playing: false, view: 'chase' })
+    replay.auto = false
+    replay.playing = false
+    if (replay.active) seekReplay(t)
+    const segs = explainModel.value?.segments || []
+    let best = null
+    for (const s of segs) {
+      const dist = t < s.t0 ? s.t0 - t : t > s.t1 ? t - s.t1 : 0
+      if (!best || dist < best.dist) best = { seg: s, dist }
+    }
+    // The route step sits at the start of the avoidance episode while the
+    // decision list still reports CRUISE there; prefer the upcoming detour/climb.
+    if (stepId === 'route') {
+      const ep = segs.find(
+        (s) => s.t0 >= t - 2.5 && s.t0 <= t + 12 && ['DETOUR', 'CLIMB'].includes(s.behavior),
+      )
+      if (ep) best = { seg: ep, dist: 0 }
+    }
+    const findingFocus = /hover|clearance/.test(stepId) || stepId === 'trajectory-end'
+    if (findingFocus) {
+      const f = /clearance/.test(stepId)
+        ? fs.find((x) => x.kind === 'clearance') || fs.find((x) => x.kind === 'hover')
+        : fs.find((x) => x.kind === 'hover') || fs.find((x) => x.kind === 'clearance')
+      if (f) {
+        selectedSegment.value = null
+        selectedFinding.value = f
+        activeEventId.value = null
+        if (xrayCtl) xrayCtl.setSelectedSegment(null)
+      }
+    // The route tour step sits at the episode start (up to ~8 s before the
+// detected detour segment), so allow a wider window than a manual event jump.
+    } else if (best && best.dist <= 8.0) {
+      selectedSegment.value = best.seg.index ?? segs.indexOf(best.seg)
+      selectedFinding.value = null
+      activeEventId.value = null
+      if (xrayCtl) xrayCtl.setSelectedSegment(selectedSegment.value)
+    }
+  } else {
+    if (replay.active) {
+      // stopReplay() clears an active tour; call it while suspended, then restore.
+      tour.active = false
+      stopReplay()
+    }
+    selectedSegment.value = null
+    activeEventId.value = null
+    if (xrayCtl) xrayCtl.setSelectedSegment(null)
+    let f = null
+    if (/direct|environment/.test(stepId)) f = fs.find((x) => x.kind === 'direct') || fs[0] || null
+    else if (/clearance/.test(stepId)) f = fs.find((x) => x.kind === 'clearance') || null
+    else if (/hover/.test(stepId)) f = fs.find((x) => x.kind === 'hover') || null
+    else if (/failure/.test(stepId)) f = fs.find((x) => x.kind === 'failure') || null
+    else f = fs[0] || null
+    selectedFinding.value = f
+  }
+  if (wasActive) tour.active = true
+  tour.index = idx
+  applyXrayVisibility()
+  const raw = Number(step.duration)
+  const ms = Number.isFinite(raw) && raw > 0 ? (raw > 60 ? raw : raw * 1000) : 5000
+  tour.timer = window.setTimeout(() => {
+    tour.timer = 0
+    if (!tour.active) return
+    if (tour.index + 1 < tour.steps.length) enterTourStep(tour.index + 1)
+    else stopTour()
+  }, ms)
+}
+
+function startTour() {
+  const ex = explainModel.value
+  if (!ex) return
+  stopTour()
+  clearCompareGroup()
+  mode.value = 'xray'
+  const steps = buildTour(ex, data.value || {})
+  tour.steps = Array.isArray(steps) ? steps.filter((s) => s && (s.title || s.text)) : []
+  if (!tour.steps.length) {
+    tour.steps = [{ id: 'overview', title: '算法复盘', text: '当前场景没有可用的导览步骤。', t: 0, duration: 5 }]
+  }
+  tour.active = true
+  tour.index = 0
+  enterTourStep(0)
+}
+
+function nextTour() {
+  if (!tour.active) return
+  if (tour.index + 1 < tour.steps.length) enterTourStep(tour.index + 1)
+  else stopTour()
+}
+
+function prevTour() {
+  if (!tour.active) return
+  if (tour.index > 0) enterTourStep(tour.index - 1)
+}
+
+// ---- compare mode ----------------------------------------------------------
+function compareBasePayload() {
+  if (scenarioId.value) return { scenario: scenarioId.value }
+  const d = data.value
+  return {
+    seed: d?.seed ?? form.seed,
+    trees: d ? (d.trees?.length ?? form.trees) : form.trees,
+    buildings: d ? (d.building_count ?? d.buildings?.length ?? form.buildings) : form.buildings,
+    birds: d ? (d.bird_count ?? d.birds?.length ?? form.birds) : form.birds,
+    safety: form.safety,
+    agl: form.agl,
+    wind_speed: form.wind,
+    wind_dir: form.windDir,
+    battery_soc: form.battery / 100,
+    perception_range: form.perception,
+    nfz: form.nfzOn ? form.nfz.map((z) => [z.x, z.z, z.r]) : [],
+    start: d?.start || start.value || null,
+    goal: d?.goal || goal.value || null,
+  }
+}
+
+async function postPlan(payload) {
+  const res = await fetch('/api/plan', {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    let msg = 'HTTP ' + res.status
+    try {
+      const body = await res.json()
+      if (body?.detail) msg = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail)
+    } catch {}
+    throw new Error(msg)
+  }
+  return res.json()
+}
+
+function clearCompareGroup() {
+  if (compareGroup) {
+    disposeGroup(compareGroup)
+    compareGroup = null
+  }
+}
+
+function buildCompareScene(rows) {
+  clearCompareGroup()
+  if (!scene) return
+  const g = new THREE.Group()
+  g.name = 'compare-paths'
+  const agl = Number(form.agl) || 12
+  for (const row of rows) {
+    if (!row?.result || row.error) continue
+    let pts = pathPoints(row.result)
+    if (pts.length < 2) continue
+    // Pure APF returns 6001-point partial loops; decimate for a lighter overlay
+    // while keeping the shape (dashed red path).
+    if (pts.length > 1200) {
+      const stepN = Math.ceil(pts.length / 900)
+      pts = pts.filter((_, i) => i % stepN === 0 || i === pts.length - 1)
+    }
+    const vecs = pts.map(([x, y, z]) => new THREE.Vector3(x, y == null || !Number.isFinite(y) ? terrainAt(x, z) + agl : y, z))
+    const geo = new THREE.BufferGeometry().setFromPoints(vecs)
+    let mat
+    if (row.dashed) {
+      mat = new THREE.LineDashedMaterial({
+        color: row.color, dashSize: 6, gapSize: 4, transparent: true, opacity: 0.95, depthTest: false,
+      })
+    } else {
+      mat = new THREE.LineBasicMaterial({ color: row.color, transparent: true, opacity: 0.98, depthTest: false })
+    }
+    const line = new THREE.Line(geo, mat)
+    if (row.dashed) line.computeLineDistances()
+    line.renderOrder = 24
+    g.add(line)
+    if (row.kind === 'planner' && row.outcome !== '') {
+      const end = vecs[vecs.length - 1]
+      const lb = makeLabel(row.label, end.x, end.y + 9 + (row.key === '2.5d' ? 6 : 0), end.z, hexColor(row.color))
+      lb.scale.set(20, 5, 1)
+      g.add(lb)
+    }
+  }
+  compareGroup = g
+  scene.add(g)
+  compareGroup.visible = mode.value === 'compare'
+}
+
+function hexColor(c) {
+  return '#' + Number(c || 0x0b9b93).toString(16).padStart(6, '0')
+}
+
+let compareRunSeq = 0
+async function runCompare() {
+  if (!data.value) {
+    compare.error = '请先运行一次规划'
+    return
+  }
+  const seq = ++compareRunSeq
+  compare.loading = true
+  compare.error = ''
+  compare.rows = []
+  compare.summary = null
+  clearCompareGroup()
+  try {
+    const base = compareBasePayload()
+    const tasks = buildCompareTasks(base, compare.activeFactors)
+    let cursor = 0
+    const results = new Array(tasks.length)
+    const worker = async () => {
+      while (cursor < tasks.length) {
+        const k = cursor++
+        try {
+          results[k] = { ok: true, result: await postPlan(tasks[k].payload) }
+        } catch (e) {
+          results[k] = { ok: false, error: String(e?.message || e) }
+        }
+      }
+    }
+    await Promise.all([worker(), worker(), worker()])
+    if (seq !== compareRunSeq || mode.value !== 'compare') return
+    compare.rows = tasks.map((t, i) => {
+      if (results[i]?.ok) return rowFromResult(t, results[i].result)
+      return {
+        key: t.key, label: t.label, planner: t.planner, kind: t.kind, factor: t.factor || null,
+        color: t.color, dashed: t.dashed, result: null,
+        error: results[i]?.error || '请求失败', outcome: '', outcomeLabel: '请求失败',
+        failureCode: '', failureReason: results[i]?.error || '请求失败',
+        success: false, feasible: false, minClearance: null, pathLength: null,
+        flightTime: null, energy: null, batteryPct: null, expanded: null, elapsedMs: null, hoverCount: 0,
+      }
+    })
+    compare.summary = summarizeCompare(compare.rows)
+    buildCompareScene(compare.rows)
+  } catch (e) {
+    if (seq === compareRunSeq) compare.error = '对比失败：' + (e?.message || e)
+  } finally {
+    if (seq === compareRunSeq) compare.loading = false
+  }
+}
+
+function toggleCompareFactor(key) {
+  const i = compare.activeFactors.indexOf(key)
+  if (i >= 0) compare.activeFactors.splice(i, 1)
+  else compare.activeFactors.push(key)
+  runCompare()
 }
 
 function snapshotForm() {
@@ -2334,9 +3388,11 @@ function pushHistory(json, params, s, g) {
     time: m.flight_time,
     energy: m.energy,
     battery: m.battery_pct,
+    hover: (json.dynamic?.hover_log || []).length,
     params,
     start: s,
     goal: g,
+    scenario: scenarioId.value || null,
   })
   history.value = history.value.slice(0, 8)
   try {
@@ -2357,6 +3413,17 @@ function resetConsoleState() {
   start.value = null
   goal.value = null
   data.value = null
+  scenarioId.value = null
+  mode.value = 'flight'
+  clearSelection()
+  clearCompareGroup()
+  stopTour()
+  if (explainModel.value) explainModel.value = null
+  if (xrayCtl) {
+    xrayCtl.dispose()
+    xrayCtl = null
+  }
+  xray.ready = false
 }
 
 function saveLast(json) {
@@ -2367,6 +3434,7 @@ function saveLast(json) {
       form: snapshotForm(),
       start: start.value,
       goal: goal.value,
+      scenario: scenarioId.value || null,
       result: json,
     }))
   } catch {
@@ -2393,6 +3461,9 @@ function restoreLast() {
     applyParams(saved.form)
     start.value = s
     goal.value = g
+    const sc = saved.scenario || saved.result.scenario?.id || null
+    scenarioId.value = SCENARIO_IDS.includes(sc) ? sc : null
+    mode.value = scenarioId.value ? 'xray' : 'flight'
     data.value = saved.result
     renderResult(saved.result)
     restoredFromCache.value = true
@@ -2421,6 +3492,28 @@ async function runPlan() {
   loading.value = true
   error.value = ''
   restoredFromCache.value = false
+  drawer.value = null
+  if (tour.active) stopTour()
+  if (mode.value !== 'flight') {
+    // Drop the previous level's X-ray/explain while the new plan loads, so a
+    // scenario chip switch never leaves the old "why" card or overlays on screen.
+    if (xrayCtl) {
+      xrayCtl.dispose()
+      xrayCtl = null
+    }
+    xray.ready = false
+    xray.error = ''
+    explainModel.value = null
+    selectedSegment.value = null
+    selectedFinding.value = null
+    activeEventId.value = null
+    clearCompareGroup()
+    compare.rows = []
+    compare.summary = null
+    compare.loading = false
+    compare.error = ''
+    compareRunSeq += 1
+  }
   if (planning.active) cancelPlanning()
   if (replay.active) stopReplay()
   try {
@@ -2440,7 +3533,8 @@ async function runPlan() {
       start: start.value,
       goal: goal.value,
     }
-    const params = snapshotForm()
+    if (scenarioId.value) payload.scenario = scenarioId.value
+    const params = { ...snapshotForm(), scenario: scenarioId.value }
     const res = await fetch('/api/plan', {
       method: 'POST',
       cache: 'no-store',
@@ -2466,9 +3560,11 @@ async function runPlan() {
     // Demo flow: search-process animation -> flight replay.
     // ?planning=0 skips the planning stage; ?replay=0 keeps the static console;
     // ?t=..&play=0 freezes a replay frame and skips the planning stage.
-    if (AUTO_REPLAY) {
+    if (mode.value === 'compare') {
+      runCompare()
+    } else if (AUTO_REPLAY) {
       if (INITIAL_REPLAY_T !== null) {
-        startReplay({ t: INITIAL_REPLAY_T, playing: INITIAL_REPLAY_PLAY, view: INITIAL_REPLAY_VIEW })
+        startReplay({ t: INITIAL_REPLAY_T, playing: INITIAL_REPLAY_PLAY, view: INITIAL_REPLAY_VIEW, selectAt: INITIAL_REPLAY_T })
       } else if (!REDUCED_MOTION) {
         if (shouldShowPlanning()) beginPlanningShowcase()
         else if (canReplay.value) startReplay({ playing: INITIAL_REPLAY_PLAY, view: INITIAL_REPLAY_VIEW })
@@ -2482,7 +3578,12 @@ async function runPlan() {
 }
 
 function rerunHistory(h) {
-  applyParams(h.params)
+  const raw = { ...(h.params || {}) }
+  const sc = h.scenario || raw.scenario || null
+  delete raw.scenario
+  applyParams(raw)
+  scenarioId.value = SCENARIO_IDS.includes(sc) ? sc : null
+  mode.value = scenarioId.value ? 'xray' : 'flight'
   start.value = h.start ? [...h.start] : null
   goal.value = h.goal ? [...h.goal] : null
   runPlan()
@@ -2523,7 +3624,7 @@ onMounted(() => {
   loadHistory()
   try { for (const k of LEGACY_LAST_KEYS) localStorage.removeItem(k) } catch {}
   const qp = new URLSearchParams(location.search)
-  const hasOverride = ['preset', 'seed', 'trees', 'buildings', 'birds', 'safety', 'agl', 'planner', 'wind', 'windDir', 'battery', 'perception', 'nfzOn', 'replay', 'planning', 't', 'play', 'rview']
+  const hasOverride = ['preset', 'seed', 'trees', 'buildings', 'birds', 'safety', 'agl', 'planner', 'wind', 'windDir', 'battery', 'perception', 'nfzOn', 'replay', 'planning', 't', 'play', 'rview', 'scenario', 'mode']
     .some((k) => qp.has(k))
   if (hasOverride) {
     if (qp.get('preset')) loadPreset(qp.get('preset'))
@@ -2554,11 +3655,13 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .console {
+  position: relative;
   display: grid;
-  grid-template-columns: 260px 1fr 300px;
-  grid-template-rows: 1fr 64px;
+  grid-template-columns: 256px 1fr 310px;
+  grid-template-rows: 1fr 60px;
   gap: 12px;
   height: calc(100vh - 104px);
+  height: calc(100dvh - 104px);
   min-height: 560px;
 }
 .console.focus-on {
@@ -2572,6 +3675,17 @@ onBeforeUnmount(() => {
   border-radius: 16px;
   box-shadow: 0 18px 44px rgba(20, 50, 72, 0.14);
 }
+/* Replay in X-ray mode keeps the explanation panel visible: stage + right panel. */
+.console.replay-xray {
+  grid-template-columns: 1fr 330px;
+  grid-template-rows: 1fr;
+}
+.console.replay-xray .panel.left,
+.console.replay-xray .foot { display: none; }
+.console.replay-xray .stage { grid-column: 1; grid-row: 1; }
+.console.replay-xray .panel.right { grid-column: 2; grid-row: 1; }
+.console.xray-on { grid-template-columns: 256px 1fr 330px; }
+.console.compare-on { grid-template-columns: 256px 1fr 300px; }
 .panel {
   background: #fff;
   border: 1px solid #dfe8ef;
@@ -2581,6 +3695,63 @@ onBeforeUnmount(() => {
   box-shadow: 0 10px 26px rgba(26, 55, 75, 0.06);
   scrollbar-color: #c9d8e2 transparent;
 }
+.panel-head {
+  display: none; align-items: center; justify-content: space-between;
+  margin: -2px 0 10px; padding-bottom: 8px; border-bottom: 1px solid #edf2f6;
+  font-size: 12px; font-weight: 600; color: #3d5667;
+}
+.drawer-close {
+  border: 1px solid #dbe6ee; background: #f7fafc; color: #4c6374;
+  width: 28px; height: 28px; border-radius: 8px; font-size: 17px; line-height: 1; cursor: pointer;
+}
+.drawer-close:hover { border-color: #0b9b93; color: #08736d; background: #fff; }
+.drawer-btn {
+  display: none; position: absolute; top: 10px; z-index: 34;
+  height: 34px; padding: 0 10px; border-radius: 9px;
+  border: 1px solid rgba(20, 50, 70, 0.14); background: rgba(255, 255, 255, 0.95);
+  color: #2f4b5c; font-size: 12px; font-weight: 600; cursor: pointer;
+  box-shadow: 0 4px 14px rgba(20, 50, 70, 0.14); backdrop-filter: blur(8px);
+}
+.drawer-btn.left { left: 10px; }
+.drawer-btn.right { right: 10px; }
+.drawer-btn:hover { border-color: #0b9b93; color: #08736d; }
+.drawer-mask {
+  display: none; position: absolute; inset: 0; z-index: 40;
+  background: rgba(10, 26, 40, 0.34); backdrop-filter: blur(2px);
+}
+/* left panel simplification */
+.level-pick { margin-bottom: 10px; }
+.level-pick > span { display: flex; align-items: baseline; justify-content: space-between; }
+.level-pick > span small { font-size: 10px; font-weight: 400; color: #8a9ca9; }
+.level-pick select { font-weight: 600; }
+.scenario-tip {
+  margin: 2px 0 4px; font-size: 11px; color: #4f6b6b; line-height: 1.55;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+.scenario-meta .link-btn { margin: 2px 0 4px; }
+.key-params label { margin-bottom: 11px; }
+.fold {
+  border: 1px solid #e1eaf0; border-radius: 9px; padding: 8px 10px;
+  margin: 9px 0 4px; background: #f8fbfc;
+}
+.fold > summary { cursor: pointer; font-size: 12px; color: #3d5667; list-style: none; display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary::after { content: '▾'; flex: none; color: #8da0ad; font-size: 11px; transition: 0.15s; }
+.fold[open] > summary::after { transform: rotate(180deg); }
+.fold > summary small { font-weight: 400; font-size: 10px; color: #93a5b1; margin-left: auto; }
+.fold label { margin: 10px 0 6px; font-size: 12px; }
+.fold .preset-row { margin-top: 8px; margin-bottom: 2px; }
+.fold .pick-row { margin-top: 8px; }
+.sec-fold { margin-top: 12px; }
+.sec-fold > summary { display: block; }
+.sec-fold > summary small { display: block; margin: 2px 0 0; }
+.sec-fold .dynamic { margin-top: 8px; }
+.scenario-banner .sb-kicker { font-size: 9px; letter-spacing: 0.8px; color: #8a9ca9; }
+.link-btn {
+  border: none; background: transparent; color: #0b8079; font-size: 10px;
+  padding: 2px 0; cursor: pointer; font-weight: 600;
+}
+.link-btn:hover { text-decoration: underline; }
 .panel h3 {
   font-size: 12px;
   font-weight: 600;
@@ -2702,9 +3873,22 @@ input[type="checkbox"] { accent-color: #0b9b93; }
   transition: 0.14s;
 }
 .cam-tabs button:hover { color: #08736d; background: #f0f8f7; }
+.mode-switch {
+  position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 16;
+  display: flex; gap: 3px; padding: 4px;
+  background: rgba(255, 255, 255, 0.94); border: 1px solid rgba(20, 50, 70, 0.12);
+  border-radius: 10px; box-shadow: 0 5px 16px rgba(20, 50, 70, 0.13);
+  backdrop-filter: blur(10px);
+}
+.mode-switch button {
+  border: none; background: transparent; color: #4f6676; cursor: pointer;
+  font-size: 12px; padding: 5px 11px; border-radius: 7px; transition: 0.14s; white-space: nowrap;
+}
+.mode-switch button:hover { color: #08736d; background: #f0f8f7; }
+.mode-switch button.active { background: #0b9b93; color: #fff; font-weight: 600; box-shadow: 0 3px 8px rgba(11, 155, 147, 0.25); }
 .canvas-host { width: 100%; height: 100%; }
 .pick-state {
-  position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
+  position: absolute; top: 54px; left: 50%; transform: translateX(-50%);
   background: rgba(231, 248, 246, 0.96);
   border: 1px solid #86d2ca;
   color: #08736d;
@@ -2756,7 +3940,10 @@ input[type="checkbox"] { accent-color: #0b9b93; }
 .metric.fail b { color: #c04444; }
 
 .segments { display: flex; flex-direction: column; gap: 6px; }
-.seg { display: flex; justify-content: space-between; align-items: center; background: #f7fafc; padding: 8px 10px; border-radius: 7px; }
+.seg { display: flex; justify-content: space-between; align-items: center; background: #f7fafc; padding: 8px 10px; border-radius: 7px; transition: 0.14s; }
+.seg.clickable { cursor: pointer; }
+.seg.clickable:hover { background: #f0faf9; }
+.seg.active { background: #e7f8f6; box-shadow: inset 0 0 0 1px #8fd6cf; }
 .seg-beh { font-size: 12px; font-weight: 700; }
 .seg-beh.cruise { color: #087b73; }
 .seg-beh.detour { color: #a56808; }
@@ -2793,6 +3980,39 @@ input[type="checkbox"] { accent-color: #0b9b93; }
 .sw.nfz { background: #e06060; opacity: 0.8; }
 
 /* ---- controls: presets, sticky run bar ---------------------------------- */
+.scenario-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.scenario-row button {
+  background: #f2f9f8; border: 1px solid #bfe1de; color: #145a57;
+  border-radius: 10px; padding: 5px 9px; font-size: 11px; font-weight: 600; cursor: pointer;
+  transition: 0.14s;
+}
+.scenario-row button:hover { border-color: #0b9b93; background: #fff; }
+.scenario-row button.active { background: #0b9b93; border-color: #0b9b93; color: #fff; box-shadow: 0 4px 10px rgba(11, 155, 147, 0.25); }
+.scenario-meta {
+  background: #f5fbfa; border: 1px solid #d3ebe8; border-radius: 9px;
+  padding: 8px 9px; margin-bottom: 12px;
+}
+.scenario-meta-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
+.scenario-meta-head b { font-size: 11px; color: #143f3d; }
+.scenario-meta ul { margin: 0; padding-left: 15px; }
+.scenario-meta li { font-size: 10px; color: #5a7372; line-height: 1.55; margin-bottom: 2px; }
+.scenario-lock { margin: 4px 0 0; font-size: 10px; color: #7d9096; line-height: 1.5; }
+.scenario-banner {
+  display: flex; flex-direction: column; gap: 1px;
+  background: #f3fbfa; border: 1px solid #cdeae7; border-radius: 9px;
+  padding: 7px 9px; margin: 7px 0 0;
+}
+.scenario-banner b { font-size: 11px; color: #123f3d; }
+.scenario-banner span { font-size: 10px; color: #63807f; line-height: 1.45; }
+.kpi-strip {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin: 8px 0 2px;
+}
+.kpi-strip div {
+  background: #f7fafc; border: 1px solid #e6edf2; border-radius: 7px;
+  padding: 4px 5px; text-align: center; min-width: 0;
+}
+.kpi-strip span { display: block; font-size: 9px; color: #8a9ca9; }
+.kpi-strip b { display: block; font-size: 11px; color: #16303f; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .preset-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 .preset-row button {
   background: #f7fafc; border: 1px solid #d5e1e9; color: #40596a;
@@ -2966,6 +4186,64 @@ input[type="checkbox"] { accent-color: #0b9b93; }
   transition: opacity 0.44s ease, transform 0.44s ease;
 }
 .replay-mini :deep(.topview) { width: 100%; height: 100%; }
+
+/* X-ray: one compact tabbed 2D dock (top / profile) keeps 3D primary */
+.xray-docks {
+  position: absolute; right: 14px; bottom: 86px; z-index: 8;
+  width: 226px;
+}
+.console.xray-on .xray-docks { bottom: 14px; }
+.xdock {
+  height: 196px; display: flex; flex-direction: column; overflow: hidden;
+  background: rgba(255, 255, 255, 0.94); border: 1px solid rgba(20, 50, 70, 0.14);
+  border-radius: 10px; box-shadow: 0 8px 22px rgba(18, 45, 65, 0.16);
+  backdrop-filter: blur(8px);
+}
+.xdock-head {
+  flex: none; display: flex; align-items: center; justify-content: space-between;
+  padding: 4px 5px 4px 6px;
+}
+.xdock-tabs { display: flex; gap: 2px; }
+.xdock-tabs button {
+  border: none; background: transparent; color: #6a7f8e; font-size: 10px;
+  padding: 3px 7px; border-radius: 6px; cursor: pointer;
+}
+.xdock-tabs button.active { background: #e7f8f6; color: #08736d; font-weight: 600; }
+.xdock-close {
+  border: none; background: transparent; color: #8a9da9; font-size: 14px;
+  width: 22px; height: 22px; line-height: 1; cursor: pointer; border-radius: 6px;
+}
+.xdock-close:hover { background: #eef6f8; color: #08736d; }
+.xray-dock-open {
+  position: absolute; right: 14px; bottom: 86px; z-index: 9;
+  padding: 5px 9px; border-radius: 8px; border: 1px solid rgba(20, 50, 70, 0.14);
+  background: rgba(255, 255, 255, 0.94); color: #335261; font-size: 10px; cursor: pointer;
+  box-shadow: 0 4px 12px rgba(20, 50, 70, 0.12); backdrop-filter: blur(8px);
+}
+.console.xray-on .xray-dock-open { bottom: 14px; }
+.xdock :deep(.topview),
+.xdock :deep(.profile) { flex: 1; min-height: 0; width: 100%; height: auto; background: transparent; border: none; box-shadow: none; }
+.xdock :deep(.topview) { border-radius: 0 0 10px 10px; }
+
+/* X-ray replay event strip */
+.event-strip {
+  position: absolute; left: 14px; right: 274px; bottom: 78px; z-index: 9;
+  display: flex; gap: 4px; overflow-x: auto; padding: 5px 6px;
+  background: rgba(255, 255, 255, 0.93); border: 1px solid rgba(20, 50, 70, 0.12);
+  border-radius: 9px; box-shadow: 0 6px 18px rgba(20, 50, 70, 0.12);
+  backdrop-filter: blur(8px); scrollbar-width: thin;
+}
+.es-ev {
+  flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px;
+  border: 1px solid transparent; border-radius: 6px; background: transparent;
+  color: #4d6575; font-size: 10px; cursor: pointer; white-space: nowrap; transition: 0.14s;
+}
+.es-ev:hover { background: #f0f8f7; border-color: #cfe7e4; }
+.es-ev i { width: 5px; height: 5px; border-radius: 50%; background: #9fb2bf; }
+.es-ev.high i { background: #0b9b93; }
+.es-ev.active { background: #e7f8f6; border-color: #8fd6cf; color: #08736d; }
+.es-ev span { font-family: ui-monospace, Consolas, monospace; font-size: 9px; color: #8fa1ad; }
+.es-ev b { font-weight: 600; }
 .replay-bar {
   position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
   z-index: 14; width: min(1180px, calc(100% - 28px));
@@ -3003,6 +4281,91 @@ input[type="checkbox"] { accent-color: #0b9b93; }
 .replay-bar .rgroup {
   display: flex; gap: 4px; align-items: center;
   padding-left: 8px; border-left: 1px solid #e2ebf1;
+}
+
+/* ---------------- responsive / observation-first layout ---------------- */
+@media (min-width: 1280px) and (max-width: 1439px) {
+  .console { grid-template-columns: 236px 1fr 300px; }
+  .console.xray-on { grid-template-columns: 236px 1fr 322px; }
+  .console.compare-on { grid-template-columns: 236px 1fr 296px; }
+  .console.replay-xray { grid-template-columns: 1fr 318px; }
+  .panel { padding: 14px; }
+  .xray-docks { width: 208px; }
+  .xdock { height: 178px; }
+  .runbar { margin: 10px -14px -14px; padding: 10px 14px 14px; }
+}
+@media (max-width: 1279px) {
+  .console, .console.xray-on, .console.compare-on, .console.replay-xray {
+    grid-template-columns: 1fr; grid-template-rows: 1fr;
+    height: calc(100dvh - 88px); min-height: 420px; gap: 0;
+  }
+  .console .stage, .console.focus-on .stage, .console.replay-xray .stage { grid-column: 1; grid-row: 1; }
+  .foot { display: none !important; }
+  .drawer-btn { display: inline-flex; align-items: center; }
+  .drawer-mask { display: block; }
+  .panel {
+    position: absolute; top: 0; bottom: 0; width: min(360px, 92vw); z-index: 45;
+    display: none; border-radius: 14px; padding: 14px;
+    box-shadow: 0 22px 54px rgba(12, 34, 52, 0.34);
+  }
+  .panel.left { left: 0; }
+  .panel.right { right: 0; }
+  .panel.open { display: block !important; }
+  .console.focus-on .panel, .console.replay-xray .panel.right { display: none; }
+  .console.focus-on .panel.open, .console.replay-xray .panel.right.open { display: block !important; }
+  .panel-head { display: flex; }
+  .runbar { margin: 10px -14px -14px; padding: 10px 14px 14px; }
+  .stage-badge, .view-tabs, .cam-tabs { display: none !important; }
+  .mode-switch { top: 10px; }
+  .pick-state { top: 52px; }
+  .replay-hud { top: 56px; left: 10px; }
+  .replay-mini { width: 214px; height: 186px; right: 10px; bottom: 78px; }
+  .replay-overlay.replay-top { padding: 54px 10px 80px; }
+  .replay-overlay.replay-profile { padding: 54px 10px 80px; }
+  .replay-bar { width: calc(100% - 16px); bottom: 8px; padding: 6px 8px; gap: 5px; }
+  .replay-bar button { padding: 4px 7px; font-size: 10px; }
+  .replay-bar .rgroup { padding-left: 5px; gap: 3px; }
+  .replay-bar .rscrub { flex: 1 1 100px; min-width: 80px; }
+  .replay-bar .rtime { min-width: 74px; font-size: 10px; }
+  .event-strip { left: 8px; right: 232px; bottom: 70px; }
+  .xray-docks { right: 10px; bottom: 74px; width: 208px; }
+  .xdock { height: 178px; }
+  .xray-dock-open { right: 10px; bottom: 74px; }
+  .tour-card { left: 8px; right: 8px; transform: none; width: auto; bottom: 76px; }
+  .compare-panel { top: 54px; left: 8px; right: 8px; width: auto; max-height: calc(100% - 64px); }
+}
+@media (max-width: 900px) {
+  .xray-docks, .xray-dock-open { display: none !important; }
+  .replay-mini { display: none; }
+  .event-strip { right: 8px; bottom: 70px; }
+  .replay-bar .rgroup[aria-label="回放速度"] { display: none; }
+}
+@media (max-width: 700px) {
+  .console, .console.xray-on, .console.compare-on, .console.replay-xray { height: calc(100dvh - 72px); }
+  .replay-bar .rgroup[aria-label="回放视角"] { display: none; }
+  .replay-bar .rtime { min-width: 64px; font-size: 9px; }
+  .mode-switch { top: 8px; }
+  .mode-switch button { font-size: 11px; padding: 5px 8px; }
+  .drawer-btn { top: 8px; }
+  .replay-hud { top: 52px; }
+  .event-strip { bottom: 68px; }
+  .tour-card { bottom: 74px; }
+  .tour-hint { display: none; }
+  .compare-panel { top: 52px; max-height: calc(100% - 60px); }
+}
+@media (max-width: 480px) {
+  .mode-switch { left: 8px; right: 8px; transform: none; justify-content: center; }
+  .mode-switch button { flex: 1; padding: 5px 4px; font-size: 10px; }
+  .drawer-btn { top: 50px; height: 30px; padding: 0 8px; font-size: 11px; }
+  .replay-hud { top: 88px; }
+  .pick-state { top: 88px; }
+  .panel { width: 94vw; padding: 12px; }
+  .replay-bar { bottom: 6px; width: calc(100% - 8px); padding: 5px 6px; }
+  .replay-bar .rbtn.exit { padding: 4px 6px; }
+  .event-strip { bottom: 64px; left: 6px; right: 6px; }
+  .tour-card { left: 6px; right: 6px; bottom: 68px; }
+  .compare-panel { top: 88px; left: 6px; right: 6px; max-height: calc(100% - 96px); }
+  .replay-overlay.replay-top, .replay-overlay.replay-profile { padding: 100px 8px 76px; }
 }
 @keyframes replayFade {
   from { opacity: 0; }

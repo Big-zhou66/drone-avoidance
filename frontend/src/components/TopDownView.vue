@@ -23,6 +23,7 @@ const props = defineProps({
   current: { type: Object, default: null },
   birdsCurrent: { type: Array, default: () => [] },
   showCaption: { type: Boolean, default: true },
+  padding: { type: Number, default: 30 },
 })
 
 const canvasRef = ref(null)
@@ -48,7 +49,7 @@ function draw() {
   ctx.fillRect(0, 0, w, h)
 
   const extent = props.extent || 100
-  const pad = 30
+  const pad = Math.max(8, Number(props.padding) || 30)
   const size = Math.min(w, h) - pad * 2
   const scale = size / (extent * 2)
   const cx = w / 2
