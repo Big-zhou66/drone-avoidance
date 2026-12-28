@@ -65,6 +65,8 @@ services:
     build: ./frontend
     container_name: da-web
     restart: unless-stopped
+    environment:
+      VITE_API_PROXY_TARGET: http://api:8000
     ports:
       - "5173:5173"
     depends_on:

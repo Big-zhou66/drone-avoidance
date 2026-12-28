@@ -50,7 +50,7 @@ drone-avoidance/
 │  └─ Dockerfile
 ├─ docker/mysql/init.sql     # 9 张表的建表语句
 ├─ docs/                     # 设计文档与开题答辩材料（docs/defense_2027/）
-└─ scripts/                  # make_tree_assets.py / fetch_polyhaven.py / dev-*.ps1
+└─ scripts/                  # make_tree_assets.py / fetch_polyhaven.py / dev-*.ps1 / docker-up.ps1 / docker-down.ps1
 ```
 
 ## 算法引擎（M1）
@@ -173,16 +173,29 @@ npm run test:playback
 
 ## 启动方式
 
-### 方式一：Docker（推荐，需本机安装 Docker Desktop）
+### 方式一：Docker（推荐，需 Docker Desktop + WSL2）
 
-```bash
-cp .env.example .env
-docker compose up -d
+前置：Windows 11 + Docker Desktop（WSL2 后端，首次启用需重启电脑）。装好后先确认 Docker Desktop 状态为 **Engine running**，再执行：
+
+```powershell
+# 一键启动（自动创建 .env、等待 Docker 引擎、构建并启动 5 个服务）
+.\scripts\docker-up.ps1
+```
+
+等价手动命令：
+
+```powershell
+Copy-Item .env.example .env
+docker compose up -d --build
 ```
 
 - 后端文档：http://localhost:8000/docs
 - 前端页面：http://localhost:5173
 - 健康检查：http://localhost:8000/api/health
+- 首次 `--build` 需拉取 `mysql:8.0` / `redis:7-alpine` / `python:3.12-slim` / `node:20-alpine` 并安装依赖，可能要几分钟。
+- 常用命令：`docker compose ps`、`docker compose logs -f api web`；停止：`.\scripts\docker-down.ps1`（加 `-Volumes` 可同时清空 MySQL/Redis 数据）；改代码后重建：`docker compose up -d --build`。
+- `web` 容器由 compose 注入 `VITE_API_PROXY_TARGET=http://api:8000`，Vite 的 `/api` 代理会指向 `api` 服务；本地开发仍默认代理到 `http://localhost:8000`。
+- 本地开发模式与 Docker 模式都占用 `5173` / `8000`，切换前先停掉另一套服务。
 
 ### 方式二：本地开发（本机没有 Docker 时）
 
