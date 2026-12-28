@@ -683,6 +683,7 @@ onBeforeUnmount(() => {
     </aside>
 
     <div class="stage">
+      <p class="swipe-hint">← 左右滑动查看完整网格 · 选“画障碍/设起点/设终点”后点格子编辑 →</p>
       <canvas
         ref="canvasRef"
         @mousedown="onDown"
@@ -697,7 +698,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .lab {
   display: grid;
-  grid-template-columns: 300px 1fr;
+  grid-template-columns: 300px minmax(0, 1fr);
   gap: 20px;
   align-items: start;
 }
@@ -769,13 +770,33 @@ button.primary:hover { color: #fff; filter: brightness(1.04); }
 .c-path { background: #f0b42c; }
 .c-start { background: #17966b; }
 .c-goal { background: #d94f4f; }
-.stage { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.stage {
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+  min-width: 0; width: 100%; overflow-x: auto; padding-bottom: 6px;
+  -webkit-overflow-scrolling: touch;
+}
+.swipe-hint { display: none; margin: 0; align-self: flex-start; font-size: 11px; color: #7b8f9d; line-height: 1.5; }
 canvas {
+  flex: none;
   background: #f8fbfd;
   border: 1px solid #d5e1e9;
   border-radius: 12px;
   cursor: crosshair;
-  touch-action: none;
+  touch-action: pan-x pan-y;
   box-shadow: 0 12px 30px rgba(26, 55, 75, 0.08);
+}
+@media (max-width: 1080px) {
+  .lab { grid-template-columns: 260px minmax(0, 1fr); gap: 12px; }
+  .panel { padding: 12px; gap: 12px; }
+  .head h2 { font-size: 16px; }
+  .swipe-hint { display: block; }
+}
+@media (max-width: 700px) {
+  .lab { grid-template-columns: 1fr; gap: 14px; }
+}
+@media (max-width: 560px) {
+  .panel { padding: 12px; gap: 12px; }
+  .head h2 { font-size: 16px; }
+  .stage { gap: 8px; }
 }
 </style>
