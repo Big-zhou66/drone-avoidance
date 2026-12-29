@@ -4,8 +4,9 @@
     :class="{
       'focus-on': (replay.active || planning.active) && !(mode === 'xray' && replay.active),
       'replay-xray': replay.active && mode === 'xray',
-      'xray-on': mode === 'xray' && !replay.active,
-      'compare-on': mode === 'compare',
+      'xray-on': mode === 'xray' && !replay.active && !planning.active,
+      'compare-on': mode === 'compare' && !planning.active,
+      'planning-on': planning.active,
     }"
     :data-replay-state="replayState"
     :data-replay-view="replay.active ? replay.view : 'idle'"
@@ -300,7 +301,7 @@
         </div>
       </template>
       <ComparePanel
-        v-if="mode === 'compare' && data"
+        v-if="mode === 'compare' && data && !planning.active"
         :rows="compare.rows"
         :loading="compare.loading"
         :error="compare.error"
@@ -921,6 +922,7 @@ const replayFlight = reactive({
   rotorRpm: 0.85,
   camHeading: 0,
   camOrbit: 0,
+  camAz: 0,
   hoverPhase: 0,
 })
 let replayCamFov = 42
@@ -1233,10 +1235,19 @@ function debugState() {
     explain: !!explainModel.value,
     compareRows: compare.rows.length,
     path: pathGroup ? pathGroup.children.map((c) => ({ t: c.type, mesh: !!c.isMesh, vis: c.visible, geo: c.geometry?.type || '' })) : null,
+    pathVis: pathGroup ? !!pathGroup.visible : null,
     searchBase: searchGroup ? !!searchGroup.visible : null,
     direct: !!directGroup?.visible,
     marker: !!markerGroup?.visible,
     trail: !!droneTrail?.visible,
+    planning: planning.active,
+    cam: camera && replay.active ? [camera.position.x, camera.position.y, camera.position.z].map((v) => Math.round(v)) : null,
+    camAz: Number(replayFlight.camAz) || 0,
+    camTerrain: camera && replay.active ? Math.round(terrainAt(camera.position.x, camera.position.z)) : null,
+    sample: replay.active && playSample.value ? [playSample.value.x, playSample.value.y, playSample.value.z].map((v) => Math.round(v)) : null,
+    sight: camera && replay.active && playSample.value
+      ? sightLineClear(camera.position.x, camera.position.y, camera.position.z, playSample.value.x, playSample.value.y + 2.2, playSample.value.z)
+      : null,
     xray: xrayCtl
       ? Object.fromEntries(Object.entries(xrayCtl.groups).map(([k, g]) => [k, !!g.visible]))
       : null,
@@ -2182,11 +2193,29 @@ function dampAngle(current, target, rate, dt) {
   return current + angleDelta(target, current) * (1 - Math.exp(-rate * dt))
 }
 
-function chasePose(f, info) {
+// True when the straight camera→drone sight line stays above terrain. A ridge
+// between camera and UAV is what "camera blocked by the mountain" really is —
+// raising only the camera position above its own xz (cameraClearY) cannot fix
+// that, the sight line still cuts through the slope.
+function sightLineClear(camX, camY, camZ, tx, ty, tz, margin = 1.6) {
+  const steps = 16
+  for (let i = 1; i < steps; i++) {
+    const u = i / steps
+    const x = camX + (tx - camX) * u
+    const z = camZ + (tz - camZ) * u
+    const y = camY + (ty - camY) * u
+    if (terrainAt(x, z) + margin > y) return false
+  }
+  return true
+}
+
+function chasePoseAt(f, info, az = 0, lift = 0) {
   // Three-quarter chase camera behind and above the drone, with a lower,
   // closer approach for take-off/landing and a slow orbit while hovering.
+  // `az` rotates the whole rig around the drone (radians) so an opening beside
+  // a peak can swing to the valley side instead of sitting behind the ridge.
   const { agl, hovering, takeoff, landing, t, speedH } = info
-  const ch = replayFlight.camHeading
+  const ch = replayFlight.camHeading + az
   const hx = Math.sin(ch)
   const hz = Math.cos(ch)
   const rx = hz
@@ -2221,9 +2250,11 @@ function chasePose(f, info) {
     lookAhead = 9 + sp * 1.35
     lookY = 1.5
   }
+  /// A big side/front swing should keep the UAV closer to frame centre.
+  lookAhead *= Math.max(0.25, 1 - Math.abs(az) / 1.9)
   const camX = f.x - hx * behind + rx * side
   const camZ = f.z - hz * behind + rz * side
-  let camY = cameraClearY(camX, camZ, f.y + camH)
+  let camY = cameraClearY(camX, camZ, f.y + camH + lift)
   // small wind/handheld breathing so the shot never feels locked to a rail
   camY += (Math.sin(t * 1.15 + 0.4) * 0.16 + Math.sin(t * 2.6 + 1.1) * 0.06) * (landing ? 0.35 : 1)
   camY = Math.max(camY, terrainAt(camX, camZ) + 5.2)
@@ -2234,7 +2265,57 @@ function chasePose(f, info) {
     lx: f.x + hx * lookAhead,
     ly: f.y + lookY,
     lz: f.z + hz * lookAhead,
+    elev: f.y + camH,
   }
+}
+
+function chasePose(f, info) {
+  const targetY = f.y + 2.2
+  const prevAz = Number(replayFlight.camAz) || 0
+  // Candidate rig azimuths: nominal behind-the-UAV shot first, then swing
+  // around to either side. Among clear candidates prefer the smallest swing and
+  // the lowest camera (a side that sits on the valley floor beats one that has
+  // to climb the mountain shoulder), with hysteresis on the previous choice.
+  const seen = new Set()
+  const base = chasePoseAt(f, info, 0)
+  // Fast path: the nominal behind-the-UAV shot is clear (most of the flight).
+  // Checking 10 candidates every frame would multiply terrain/canopy sampling.
+  if (sightLineClear(base.camX, base.camY, base.camZ, f.x, targetY, f.z)) {
+    replayFlight.camAz = 0
+    return base
+  }
+  const offsets = [
+    0.45, -0.45, 0.85, -0.85, 1.25, -1.25, 1.6, -1.6, prevAz,
+  ]
+  let best = null
+  for (const az of offsets) {
+    const key = az.toFixed(3)
+    if (seen.has(key)) continue
+    seen.add(key)
+    const p = az === 0 ? base : chasePoseAt(f, info, az)
+    if (!sightLineClear(p.camX, p.camY, p.camZ, f.x, targetY, f.z)) continue
+    const lift = Math.max(0, p.camY - (p.elev || f.y + 24)) / 7
+    let score = Math.abs(az) * 2.2 + lift
+    if (az === prevAz) score -= 0.9
+    if (!best || score < best.score) best = { p, az, score }
+  }
+  if (best) {
+    replayFlight.camAz = best.az
+    return best.p
+  }
+  // Boxed in on every side (e.g. a start in a bowl): lift the nominal camera
+  // until the ridge between camera and UAV falls below the sight line.
+  let p = base
+  for (let i = 0; i < 18; i++) {
+    const u = (i + 1) / 20
+    const x = p.camX + (f.x - p.camX) * u
+    const z = p.camZ + (f.z - p.camZ) * u
+    const need = (terrainAt(x, z) + 2.4 - targetY * (1 - u)) / u
+    if (need > p.camY) p.camY = need
+  }
+  p.camY = Math.min(Math.max(p.camY, terrainAt(p.camX, p.camZ) + 6.5), f.y + 260)
+  replayFlight.camAz = 0
+  return p
 }
 
 function applyReplayFrame(dt, snap = false, forceUi = false) {
@@ -2475,6 +2556,9 @@ function beginPlanningShowcase() {
   planLastUi = 0
   planSmoothShown = false
   planShow.update({ expand: 0, back: 0, smooth: 0, pulse: 0 })
+  // Drop the static X-ray overlays (corridor/rings/labels/direct) during the
+  // search takeover so only terrain + search wave + start/goal pins remain.
+  applyXrayVisibility()
 }
 
 function cancelPlanning() {
@@ -2493,6 +2577,7 @@ function cancelPlanning() {
     controls.update()
   }
   viewMode.value = savedViewMode || 'global'
+  applyXrayVisibility()
   markShadowsDirty()
 }
 
@@ -2504,10 +2589,7 @@ function restorePlanningStatic() {
     controls.update()
   }
   viewMode.value = savedViewMode || 'global'
-  if (pathGroup) pathGroup.visible = true
-  if (searchGroup) searchGroup.visible = true
-  if (directGroup) directGroup.visible = true
-  if (markerGroup) markerGroup.visible = true
+  applyXrayVisibility()
   markShadowsDirty()
 }
 
@@ -2616,6 +2698,7 @@ function startReplay({ t = 0, playing = true, view = null, preserveSaved = false
   if (xrayNow) syncReplayGroups()
   if (xrayNow && selectAt !== null && selectAt !== undefined) applyDefaultSelection({ atTime: startT })
   replaySnapCam = true
+  replayFlight.camAz = 0
   replayLastUi = 0
   applyReplayFrame(0, true, true)
   markShadowsDirty()
@@ -2646,6 +2729,7 @@ function stopReplay() {
   if (dust) dust.reset()
   if (sceneDecor) sceneDecor.visible = true
   replayFlight.initialized = false
+  replayFlight.camAz = 0
   replaySnapCam = true
   applyXrayVisibility()
   markShadowsDirty()
@@ -2661,6 +2745,7 @@ function toggleReplayPlay() {
     replayTime = 0
     replaySnapCam = true
     replayFlight.initialized = false
+    replayFlight.camAz = 0
     if (replay.auto && replayCues.length && mode.value !== 'xray') {
       const cue = cueAt(replayCues, 0)
       if (cue) replay.view = cue.view
@@ -2676,6 +2761,7 @@ function seekReplay(t) {
   replay.playing = false
   replaySnapCam = true
   replayFlight.initialized = false
+  replayFlight.camAz = 0
   if (replay.auto && replayCues.length && mode.value !== 'xray') {
     const cue = cueAt(replayCues, replayTime)
     if (cue) replay.view = cue.view
@@ -2839,10 +2925,10 @@ function applyXrayVisibility() {
   }
   if (compareGroup) compareGroup.visible = cmp
   if (!replay.active) {
-    if (pathGroup) pathGroup.visible = !cmp
+    if (pathGroup) pathGroup.visible = !cmp && !planning.active
     // In X-ray the base planning search cloud would always show; the 搜索采样
     // layer in xray.js is the explicit, toggleable/tour-controlled version.
-    if (searchGroup) searchGroup.visible = !cmp && mode.value !== 'xray'
+    if (searchGroup) searchGroup.visible = !cmp && mode.value !== 'xray' && !planning.active
     if (markerGroup) markerGroup.visible = true
   }
   if (directGroup) directGroup.visible = !planning.active && !cmp && (mode.value === 'xray' || !replay.active)
@@ -3017,7 +3103,10 @@ function syncReplayGroups() {
   }
   if (pathGroup) pathGroup.visible = xr
   if (directGroup) directGroup.visible = xr
-  if (markerGroup) markerGroup.visible = xr
+  // Start/goal beacons are 3.4 m opaque spheres with depthTest off; at the
+  // 20–25 m chase distance they fill the frame (and hide the drone at take-off
+  // / landing). In close X-ray replay the drone + route already mark position.
+  if (markerGroup) markerGroup.visible = false
   if (searchGroup) searchGroup.visible = false
   if (sceneDecor) sceneDecor.visible = false
   applyXrayVisibility()
@@ -3690,6 +3779,16 @@ onBeforeUnmount(() => {
 .console.replay-xray .panel.right { grid-column: 2; grid-row: 1; }
 .console.xray-on { grid-template-columns: 256px 1fr 330px; }
 .console.compare-on { grid-template-columns: 256px 1fr 300px; }
+/* Planning is a full-stage takeover even when it was started from X-ray or
+   Compare: without this, xray-on/compare-on (same specificity, declared later)
+   kept the 3-column grid and squeezed the search stage into the left column. */
+.console.focus-on, .console.focus-on.xray-on, .console.focus-on.compare-on, .console.focus-on.planning-on {
+  grid-template-columns: 1fr;
+  grid-template-rows: 1fr;
+}
+.console.focus-on .stage, .console.focus-on.xray-on .stage, .console.focus-on.compare-on .stage {
+  grid-column: 1; grid-row: 1;
+}
 .panel {
   background: #fff;
   border: 1px solid #dfe8ef;
@@ -4315,8 +4414,11 @@ input[type="checkbox"] { accent-color: #0b9b93; }
   .panel.left { left: 0; }
   .panel.right { right: 0; }
   .panel.open { display: block !important; }
-  .console.focus-on .panel, .console.replay-xray .panel.right { display: none; }
+  .console.focus-on .panel { display: none; }
+  .console.replay-xray .panel.right { display: none; }
   .console.focus-on .panel.open, .console.replay-xray .panel.right.open { display: block !important; }
+  .console.planning-on .panel, .console.planning-on .panel.open { display: none !important; }
+  .console.planning-on .drawer-btn, .console.planning-on .drawer-mask { display: none !important; }
   .panel-head { display: flex; }
   .runbar { margin: 10px -14px -14px; padding: 10px 14px 14px; }
   .stage-badge, .view-tabs, .cam-tabs { display: none !important; }
@@ -4343,6 +4445,13 @@ input[type="checkbox"] { accent-color: #0b9b93; }
   .replay-mini { display: none; }
   .event-strip { right: 8px; bottom: 70px; }
   .replay-bar .rgroup[aria-label="回放速度"] { display: none; }
+  /* planning HUD: leave the top-right corner for 跳过 and let the steps wrap */
+  .planning-hud { left: 10px; top: 10px; right: 74px; min-width: 0; max-width: none; padding: 8px 10px 7px; }
+  .planning-top { flex-wrap: wrap; row-gap: 2px; font-size: 11px; }
+  .planning-top b { font-size: 12px; }
+  .plan-steps { margin-left: 0; font-size: 10px; gap: 3px; }
+  .plan-meta { gap: 8px; margin-top: 4px; }
+  .plan-skip { top: 10px; right: 10px; padding: 5px 9px; font-size: 10px; }
 }
 @media (max-width: 700px) {
   .console, .console.xray-on, .console.compare-on, .console.replay-xray { height: calc(100dvh - 72px); }
