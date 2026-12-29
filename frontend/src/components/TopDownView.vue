@@ -51,15 +51,44 @@ function draw() {
   const extent = props.extent || 100
   const pad = Math.max(8, Number(props.padding) || 30)
   const size = Math.min(w, h) - pad * 2
-  const scale = size / (extent * 2)
   const cx = w / 2
   const cy = h / 2
-  const toPx = (x, z) => [cx + x * scale, cy + z * scale]
+  // Fit the view to the actual mission content (path + obstacles + birds) so
+  // scenario levels clustered near one corner of the 400 m map are not tiny
+  // specks in an almost-empty square. Falls back to the terrain extent alone.
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+  const addPt = (x, z) => {
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return
+    if (x < minX) minX = x
+    if (x > maxX) maxX = x
+    if (z < minZ) minZ = z
+    if (z > maxZ) maxZ = z
+  }
+  for (const p of props.path || []) addPt(p[0], p[2])
+  for (const t of props.trees || []) addPt(t[0], t[1])
+  for (const b of props.buildings || []) addPt(b[0], b[1])
+  for (const n of props.nfz || []) { addPt(n[0] - n[2], n[1] - n[2]); addPt(n[0] + n[2], n[1] + n[2]) }
+  if (props.start) addPt(props.start[0], props.start[1])
+  if (props.goal) addPt(props.goal[0], props.goal[1])
+  if (props.current) addPt(props.current.x, props.current.z)
+  for (const b of props.birdsCurrent || []) addPt(b.x, b.z)
+  let centerX = 0
+  let centerZ = 0
+  let viewExtent = extent
+  if (Number.isFinite(minX)) {
+    const margin = 14
+    minX -= margin; maxX += margin; minZ -= margin; maxZ += margin
+    centerX = (minX + maxX) / 2
+    centerZ = (minZ + maxZ) / 2
+    viewExtent = Math.max(12, (maxX - minX) / 2, (maxZ - minZ) / 2)
+  }
+  const scale = size / (viewExtent * 2)
+  const toPx = (x, z) => [cx + (x - centerX) * scale, cy + (z - centerZ) * scale]
 
   // frame
   ctx.strokeStyle = '#d3dfe8'
   ctx.lineWidth = 1
-  ctx.strokeRect(cx - extent * scale, cy - extent * scale, extent * 2 * scale, extent * 2 * scale)
+  ctx.strokeRect(cx - viewExtent * scale, cy - viewExtent * scale, viewExtent * 2 * scale, viewExtent * 2 * scale)
 
   // no-fly zones
   for (const n of props.nfz || []) {

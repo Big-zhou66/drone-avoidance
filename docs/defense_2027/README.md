@@ -3,7 +3,7 @@
 低空无人机智能避障路径规划决策系统（山区环境仿真）开题答辩材料。
 答辩日期按 2027-01-11 准备；正式汇报用 **5 页版**，15 页详细版作为问答备用。
 
-> 截图同步：v4.10 已用新界面重拍 `planning_search.png` / `replay_chase.png` / `console_check.png` / `replay_hover_chase.png` / `replay_profile.png` 并重建 5 页版 + 详细版；详细版 4 张满屏背景图加了 74% 深蓝遮罩以保证白色章节标题可读（`scripts/sync_defense_media.py`）。`previews/` 的 5 页版/详细版 PDF 已同步重导出。
+> 截图同步：v4.12 已用连续 3D 导播 + 避鸟层的新界面重拍 `replay_chase.png` / `replay_hover_chase.png` / `replay_profile.png` / `console_check.png`，并重建 5 页版 + 详细版；详细版 4 张满屏背景图加了 74% 深蓝遮罩以保证白色章节标题可读（`scripts/sync_defense_media.py`）。`previews/` 的 5 页版/详细版 PDF 已同步重导出。
 
 ## 材料清单
 

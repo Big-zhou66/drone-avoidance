@@ -2,10 +2,6 @@
 // Input: the /api/plan result. Output: timeline helpers, cue sheet for the
 // camera director, and sampling at any mission time. No Vue / Three imports.
 
-const HOVER_VIEW_MARGIN = 0.6
-const PROFILE_CANDIDATES = [0.38, 0.44, 0.5, 0.56]
-const PROFILE_SPAN_FRAC = 0.12
-
 function horizontalDistance(a, b) {
   return Math.hypot(a.x - b.x, a.z - b.z)
 }
@@ -350,119 +346,21 @@ export function phaseAt(playback, t) {
   return ''
 }
 
-function overlapsHover(hovers, a, b) {
-  return hovers.some((h) => h.t_hover < b + HOVER_VIEW_MARGIN && h.t1 > a - HOVER_VIEW_MARGIN)
-}
-
-const MIN_CUE = 2.0
-const LANDING_GUARD = 6.0
-
-function hoverWindows(playback, duration) {
-  const guard = Math.max(0, duration - LANDING_GUARD)
-  return playback.hovers
-    .map((h) => ({
-      t0: Math.max(0, h.t_hover - HOVER_VIEW_MARGIN),
-      t1: Math.min(guard, h.t1 + HOVER_VIEW_MARGIN),
-    }))
-    .filter((w) => w.t1 > w.t0 + 0.2)
-}
-
-function mergeAndTrim(cues) {
-  const merged = []
-  for (const c of cues) {
-    const last = merged[merged.length - 1]
-    if (last && last.view === c.view && Math.abs(last.t1 - c.t0) < 1e-6) last.t1 = c.t1
-    else merged.push({ ...c })
-  }
-  // absorb very short middle beats into their neighbour so the director does
-  // not cut twice in quick succession
-  let changed = true
-  while (changed && merged.length > 2) {
-    changed = false
-    for (let i = 1; i < merged.length - 1; i++) {
-      if (merged[i].t1 - merged[i].t0 < MIN_CUE) {
-        const prev = merged[i - 1]
-        const next = merged[i + 1]
-        if (prev.view === next.view) {
-          prev.t1 = next.t1
-          merged.splice(i, 2)
-        } else {
-          prev.t1 = merged[i].t1
-          merged.splice(i, 1)
-        }
-        changed = true
-        break
-      }
-    }
-  }
-  return merged
-}
-
 /**
- * Camera cue sheet:
- * - top overview while taking off;
- * - chase for the flying part;
- * - profile in a hover-free window in the middle;
- * - top whenever a bird-avoidance hover is active (best view for drone vs bird);
- * - chase for the final landing (never overridden by a late hover).
- * Contiguous, merged, each middle beat >= MIN_CUE seconds.
+ * Camera cue sheet.
+ *
+ * v4.12: the auto director is a single continuous 3D chase shot for the whole
+ * mission. The previous sheet hard-cut to the 2D top overlay at take-off and at
+ * every bird-avoidance hover, and to the 2D profile in the middle; those cuts
+ * read as a "non-continuous" flight and hid the drone↔bird geometry that only
+ * makes sense in 3D. Top/profile remain one click away as manual views; the
+ * auto 3D camera pans/elevates itself around bird conflicts (see ConsoleView
+ * bird-watch framing) and never cuts away from the aircraft.
  */
 export function buildCues(playback) {
   const d = playback.duration
   if (d <= 0) return []
-  if (d < 8) return [{ t0: 0, t1: d, view: 'chase' }]
-
-  const opening = Math.min(3.5, d * 0.08)
-  const span = Math.max(4, d * PROFILE_SPAN_FRAC)
-  let profile = null
-  for (const frac of PROFILE_CANDIDATES) {
-    const ps = Math.max(opening + 6, d * frac)
-    const pe = Math.min(d - 5, ps + span)
-    if (pe - ps < 4) continue
-    if (overlapsHover(playback.hovers, ps, pe)) continue
-    profile = { t0: ps, t1: pe }
-    break
-  }
-
-  let base
-  if (profile) {
-    base = [
-      { t0: 0, t1: opening, view: 'top' },
-      { t0: opening, t1: profile.t0, view: 'chase' },
-      { t0: profile.t0, t1: profile.t1, view: 'profile' },
-      { t0: profile.t1, t1: d, view: 'chase' },
-    ]
-  } else {
-    base = [
-      { t0: 0, t1: opening, view: 'top' },
-      { t0: opening, t1: d, view: 'chase' },
-    ]
-  }
-
-  const hovers = hoverWindows(playback, d)
-  if (!hovers.length) return mergeAndTrim(base)
-
-  const bounds = new Set([0, d])
-  for (const c of base) {
-    bounds.add(c.t0)
-    bounds.add(c.t1)
-  }
-  for (const h of hovers) {
-    bounds.add(h.t0)
-    bounds.add(h.t1)
-  }
-  const times = [...bounds].filter((x) => x >= 0 && x <= d).sort((a, b) => a - b)
-  const viewAt = (t) => (base.find((c) => t >= c.t0 && t < c.t1) || base[base.length - 1]).view
-  const inHover = (t) => hovers.some((h) => t >= h.t0 && t < h.t1)
-
-  const raw = []
-  for (let i = 0; i < times.length - 1; i++) {
-    const a = times[i]
-    const b = times[i + 1]
-    if (b - a < 1e-6) continue
-    raw.push({ t0: a, t1: b, view: inHover((a + b) / 2) ? 'top' : viewAt((a + b) / 2) })
-  }
-  return mergeAndTrim(raw)
+  return [{ t0: 0, t1: d, view: 'chase' }]
 }
 
 export function cueAt(cues, t) {

@@ -86,26 +86,13 @@ test('heading stays finite and horizontal through hover', () => {
   assert.ok(Math.abs(hover.heading.x) > 0.9)
 })
 
-test('cue sheet covers full time and avoids hover windows', () => {
+test('auto director stays on one continuous 3D chase shot (no 2D cuts)', () => {
   const pb = buildPlayback(longResult(122, [{ bird_id: 1, t_hover: 53, duration: 6 }]))
   const cues = buildCues(pb)
-  assert.ok(cues.length >= 2)
-  assert.equal(cues[0].t0, 0)
-  assert.equal(cues[0].view, 'top')
-  assert.equal(cues[cues.length - 1].t1, 122)
-  for (let i = 1; i < cues.length; i++) assert.equal(cues[i].t0, cues[i - 1].t1)
-  const profile = cues.find((c) => c.view === 'profile')
-  assert.ok(profile, 'long mission should have a profile cue')
-  const hover = pb.hovers[0]
-  assert.ok(profile.t1 <= hover.t_hover - 0.6 || profile.t0 >= hover.t1 + 0.6)
-  // bird-avoidance hover is directed to the top view
-  assert.equal(cueAt(cues, 55).view, 'top')
-  assert.equal(cueAt(cues, 0).view, 'top')
-  assert.equal(cueAt(cues, 61).view, 'profile')
-  assert.equal(cueAt(cues, 122).view, 'chase')
-  for (let i = 1; i < cues.length - 1; i++) {
-    assert.ok(cues[i].t1 - cues[i].t0 >= 2, 'middle beats should not be shorter than 2 s')
-  }
+  // v4.12: top/profile remain manual views; auto never cuts away from 3D.
+  assert.equal(cues.length, 1)
+  assert.deepEqual(cues[0], { t0: 0, t1: 122, view: 'chase' })
+  for (const t of [0, 2, 53, 55, 60, 61, 90, 122]) assert.equal(cueAt(cues, t).view, 'chase')
 })
 
 test('hover_log overrides static decision behavior', () => {
@@ -212,7 +199,9 @@ test('hover windows follow shifted final timeline (log times are insertion-time)
   assert.equal(behaviorAt(pb, 13), 'HOVER')
   assert.equal(behaviorAt(pb, 27), 'HOVER')
   assert.equal(behaviorAt(pb, 20), 'CRUISE')
-  assert.equal(cueAt(buildCues(pb), 27).view, 'top')
+  // v4.12: auto stays in 3D across hover (bird-watch framing in the console),
+  // so the cue sheet never cuts to the 2D top overlay.
+  assert.equal(cueAt(buildCues(pb), 27).view, 'chase')
 })
 
 test('sampleFlightAt keeps take-off horizontal position fixed', () => {

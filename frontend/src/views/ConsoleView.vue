@@ -233,6 +233,17 @@
           <span>AGL {{ replayAgl.toFixed(1) }} m</span>
           <span>{{ replaySpeed.toFixed(1) }} m/s</span>
         </div>
+        <div
+          class="replay-bird-alert"
+          v-if="replayAlert && !tour.active"
+          :class="[replayAlert.kind, { hot: replayAlert.hot }]"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="ba-icon" aria-hidden="true">◈</span>
+          <span class="ba-text">{{ replayAlert.text }}</span>
+          <em v-if="replay.auto && !isXray" class="ba-mode">自动避鸟跟拍</em>
+        </div>
         <Transition name="rv-fade">
         <div class="replay-overlay replay-top" v-if="replay.view === 'top' && !isXray">
           <TopDownView
@@ -909,6 +920,11 @@ let replaySnapCam = true
 let replayCues = []
 let savedCamera = null
 let savedViewMode = 'global'
+// Replay bird-ops layer (forecast tracks + closest pass + hover marker + live
+// tether/halo). Built per replay start, hidden outside replay.
+let birdOpsGroup = null
+const birdOps = { tether: null, halo: null, tags: new Map(), threat: [], hotspots: [] }
+const replayAlert = ref(null)
 const camLook = new THREE.Vector3()
 const DRONE_Y_OFFSET = 1.02
 // Visual flight rig state: the smooth spline gives analytic target motion;
@@ -923,6 +939,14 @@ const replayFlight = reactive({
   camHeading: 0,
   camOrbit: 0,
   camAz: 0,
+  watchId: null,
+  watchAng: null,
+  watchPose: false,
+  poseX: null,
+  poseY: null,
+  poseZ: null,
+  poseWatch: false,
+  snaps: 0,
   hoverPhase: 0,
 })
 let replayCamFov = 42
@@ -1240,8 +1264,23 @@ function debugState() {
     direct: !!directGroup?.visible,
     marker: !!markerGroup?.visible,
     trail: !!droneTrail?.visible,
+    birdOps: birdOpsGroup ? !!birdOpsGroup.visible : null,
+    birdTracks: birdOps.threat.length,
+    birdTether: birdOps.tether ? !!birdOps.tether.visible : null,
+    birdHalo: birdOps.halo ? !!birdOps.halo.visible : null,
+    birdAlert: replayAlert.value?.text || null,
+    watchBird: replayFlight.watchId ?? null,
+    sightBird: (() => {
+      if (!camera || !replay.active || replayFlight.watchId == null) return null
+      const list = birdMotion ? birdMotion.at(playT.value) : birdsAt(data.value, playT.value)
+      const b = list.find((x) => x.id === replayFlight.watchId)
+      return b ? sightLineClear(camera.position.x, camera.position.y, camera.position.z, b.x, b.y, b.z) : null
+    })(),
     planning: planning.active,
     cam: camera && replay.active ? [camera.position.x, camera.position.y, camera.position.z].map((v) => Math.round(v)) : null,
+    camPose: replayFlight.poseX != null ? [replayFlight.poseX, replayFlight.poseY, replayFlight.poseZ].map((v) => Math.round(v)) : null,
+    poseWatch: !!replayFlight.poseWatch,
+    snaps: replayFlight.snaps || 0,
     camAz: Number(replayFlight.camAz) || 0,
     camTerrain: camera && replay.active ? Math.round(terrainAt(camera.position.x, camera.position.z)) : null,
     sample: replay.active && playSample.value ? [playSample.value.x, playSample.value.y, playSample.value.z].map((v) => Math.round(v)) : null,
@@ -1853,7 +1892,10 @@ function makeNfzWallTexture() {
 // on-screen size while replaying in X-ray; restore their design size elsewhere.
 function updateDynamicLabelScale() {
   if (!camera) return
-  const replayClose = replay.active && mode.value === 'xray'
+  // Every replay close-up (flight AND X-ray) needs constant-screen-size pills;
+  // flight replay used to keep world-size labels, so the new bird/hover tags
+  // rendered 200+ px wide in the bird-watch camera.
+  const replayClose = replay.active
   const active = replayClose || mode.value === 'xray' || mode.value === 'compare'
   // Close chase: constant ~30 px pills. Scenario overview/compare camera: scale
   // with distance (smaller than the design size) so dense level annotations do
@@ -1865,7 +1907,7 @@ function updateDynamicLabelScale() {
   // label pills for the same apparent size; desktop stays unchanged.
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1600
   const boost = vw < 700 ? 1.34 : vw < 1100 ? 1.16 : 1
-  const roots = [xrayCtl?.root, directGroup, markerGroup, compareGroup, nfzGroup]
+  const roots = [xrayCtl?.root, directGroup, markerGroup, compareGroup, nfzGroup, birdOpsGroup]
   // Natural bird model labels ("鸟 #1") duplicate the X-ray prediction tags and
   // stack up in the narrow corridor; hide them in X-ray/compare overview. In
   // flight replay syncReplayBirds owns their visibility, so leave that path alone.
@@ -2179,6 +2221,208 @@ function buildReplayTrail() {
   scene.add(droneTrail)
 }
 
+// ---------------------------------------------------------------------------
+// Replay bird-ops layer: forecast tracks, closest-pass pins, hover markers and
+// a live drone↔bird tether. This is what makes "bird blocks the route / drone
+// waits to let it pass" readable in the 3D replay (the old replay only showed
+// tiny raven meshes and a cut to a small 2D map at hover).
+// ---------------------------------------------------------------------------
+function disposeBirdOps() {
+  if (!birdOpsGroup) return
+  scene.remove(birdOpsGroup)
+  birdOpsGroup.traverse((o) => {
+    if (o.geometry) o.geometry.dispose?.()
+    if (o.material) {
+      if (o.material.map) o.material.map.dispose?.()
+      o.material.dispose?.()
+    }
+  })
+  birdOpsGroup = null
+  birdOps.tether = null
+  birdOps.halo = null
+  birdOps.tags = new Map()
+  birdOps.threat = []
+  birdOps.hotspots = []
+}
+
+function buildBirdOps() {
+  disposeBirdOps()
+  const birds = data.value?.birds || []
+  const tl = data.value?.timeline || []
+  const duration = tl.length ? Number(tl[tl.length - 1][3]) : playbackModel?.duration || 0
+  if (!birds.length || !tl.length || !playbackModel || duration <= 0) return
+  const g = new THREE.Group()
+  g.name = 'birdOps'
+  birdOpsGroup = g
+  const hoverBirdIds = new Set((data.value?.dynamic?.hover_log || []).map((h) => Number(h.bird_id)))
+  const birdsAtT = (tt) => (birdMotion ? birdMotion.at(tt) : birdsAt(data.value, tt))
+  const sampleDrone = (t) => {
+    if (t <= tl[0][3]) return tl[0]
+    for (let i = 1; i < tl.length; i++) {
+      if (tl[i][3] >= t) {
+        const a = tl[i - 1]
+        const b = tl[i]
+        const f = b[3] > a[3] ? (t - a[3]) / (b[3] - a[3]) : 0
+        return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, t]
+      }
+    }
+    return tl[tl.length - 1]
+  }
+  for (const b of birds) {
+    const t0 = Math.max(0, Number(b.spawn_t) || 0)
+    if (t0 >= duration) continue
+    // Actual visual track (birdMotion) and its closest approach to the real
+    // route — this is the same path the raven models fly in replay.
+    let best = { d: Infinity }
+    const trackPts = []
+    for (let t = Math.max(0, t0 - 1); t <= duration; t += 0.4) {
+      const cur = birdsAtT(t).find((x) => x.id === b.id)
+      if (!cur) continue
+      trackPts.push(new THREE.Vector3(cur.x, cur.y, cur.z))
+      if (t < t0) continue
+      const u = sampleDrone(t)
+      const d = Math.hypot(cur.x - u[0], cur.y - u[1], cur.z - u[2])
+      if (d < best.d) best = { d, t, x: cur.x, y: cur.y, z: cur.z }
+    }
+    if (trackPts.length < 2 || !Number.isFinite(best.d)) continue
+    const threat = best.d < 34 || hoverBirdIds.has(Number(b.id))
+    if (!threat) continue
+    const threatRec = { id: b.id, best, track: null, pin: null, label: null, ring: null }
+    birdOps.threat.push(threatRec)
+    // forecast track (the bird's real motion, including its evasion orbit)
+    const trackGeo = new THREE.BufferGeometry().setFromPoints(trackPts)
+    const track = new THREE.Line(trackGeo, new THREE.LineDashedMaterial({
+      color: 0xff9a3c, dashSize: 4.5, gapSize: 3, transparent: true, opacity: 0.72, depthWrite: false,
+    }))
+    track.computeLineDistances()
+    track.renderOrder = 24
+    g.add(track)
+    threatRec.track = track
+    // closest-approach pin + label (small: the live halo + tether carry the focus)
+    const dot = new THREE.Mesh(
+      new THREE.SphereGeometry(1.15, 12, 10),
+      new THREE.MeshBasicMaterial({ color: 0xff5d73, depthTest: false, transparent: true, opacity: 0.82 }),
+    )
+    dot.position.set(best.x, best.y, best.z)
+    dot.renderOrder = 32
+    g.add(dot)
+    threatRec.pin = dot
+    const pinLabel = makeLabel(`鸟#${b.id} 最近 ${best.d.toFixed(1)} m`, best.x, best.y + 6.5, best.z, '#8a2323')
+    pinLabel.scale.set(24, 6, 1)
+    g.add(pinLabel)
+    threatRec.label = pinLabel
+    // conflict hotspot on the ground under the closest pass (makes the "route
+    // is blocked here" spot readable from a high/3rd-person angle)
+    const ringGeo = new THREE.RingGeometry(6.4, 7.8, 40)
+    const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({
+      color: 0xff9a3c, transparent: true, opacity: 0.42, side: THREE.DoubleSide, depthTest: false, depthWrite: false,
+    }))
+    ring.rotation.x = -Math.PI / 2
+    ring.position.set(best.x, terrainAt(best.x, best.z) + 1.4, best.z)
+    ring.renderOrder = 21
+    g.add(ring)
+    threatRec.ring = ring
+    // live "飞鸟 #N" tag, shown only for the currently watched bird
+    const tag = makeLabel(`飞鸟 #${b.id}`, best.x, best.y + 8, best.z, '#7e1f2f')
+    tag.scale.set(22, 5.5, 1)
+    tag.visible = false
+    g.add(tag)
+    birdOps.tags.set(b.id, tag)
+  }
+  // hover "wait for the bird" rings + duration tags
+  for (const h of playbackModel.hovers || []) {
+    const p = sampleDrone(h.t_hover)
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(2.7, 0.15, 6, 30),
+      new THREE.MeshBasicMaterial({ color: 0xffb23e, transparent: true, opacity: 0.9, depthTest: false }),
+    )
+    ring.rotation.x = Math.PI / 2
+    ring.position.set(p[0], p[1] + 0.6, p[2])
+    ring.renderOrder = 33
+    g.add(ring)
+    const dur = Math.max(1, Math.round(h.t1 - h.t_hover))
+    const lb = makeLabel(`悬停让行 ${dur} s`, p[0], p[1] + 9, p[2], '#8a4b0c')
+    lb.scale.set(26, 6.5, 1)
+    g.add(lb)
+    birdOps.hotspots.push({ t: h.t_hover, t0: h.t_hover, t1: h.t1, ring, label: lb })
+  }
+  // live tether drone ↔ nearest bird
+  const tGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()])
+  const tether = new THREE.Line(tGeo, new THREE.LineBasicMaterial({
+    color: 0xffb054, transparent: true, opacity: 0.9, depthTest: false, depthWrite: false,
+  }))
+  tether.frustumCulled = false
+  tether.renderOrder = 33
+  tether.visible = false
+  g.add(tether)
+  // billboard ring around the threatened bird (reads through trees/terrain)
+  const halo = new THREE.Mesh(
+    new THREE.RingGeometry(1.55, 2.15, 28),
+    new THREE.MeshBasicMaterial({ color: 0xffa63d, transparent: true, opacity: 0.92, depthTest: false, side: THREE.DoubleSide, depthWrite: false }),
+  )
+  halo.visible = false
+  halo.renderOrder = 34
+  g.add(halo)
+  birdOps.tether = tether
+  birdOps.halo = halo
+  scene.add(g)
+}
+
+function updateBirdOps(f, t, birdsNow, hoverBird, nearest, activeHover) {
+  if (!birdOpsGroup) return
+  birdOpsGroup.visible = replay.active
+  if (!replay.active) return
+  const target = hoverBird || (nearest && nearest.d < 34 ? nearest : null)
+  const targetId = target ? target.id : null
+  // Closest-pass pins / "最近 X m" labels / ground hotspot rings only for the
+  // bird currently in focus; the other forecast tracks stay as faint context.
+  // (Showing every threat pin + every hover tag at once buried the drone.)
+  for (const th of birdOps.threat) {
+    const isTarget = targetId === th.id
+    if (th.pin) th.pin.visible = isTarget
+    if (th.label) th.label.visible = isTarget
+    if (th.ring) th.ring.visible = isTarget
+    if (th.track) th.track.material.opacity = isTarget ? 0.9 : 0.36
+  }
+  if (target) {
+    const dist = Math.hypot(target.x - f.x, target.y - f.y, target.z - f.z)
+    const arr = birdOps.tether.geometry.attributes.position.array
+    arr[0] = f.x; arr[1] = f.y + 0.9; arr[2] = f.z
+    arr[3] = target.x; arr[4] = target.y; arr[5] = target.z
+    birdOps.tether.geometry.attributes.position.needsUpdate = true
+    const hot = dist < 12
+    birdOps.tether.material.color.setHex(hot ? 0xff4d5e : 0xffb054)
+    birdOps.tether.material.opacity = hot ? 0.95 : 0.82
+    birdOps.tether.visible = true
+    birdOps.halo.visible = true
+    birdOps.halo.position.set(target.x, target.y, target.z)
+    if (camera) birdOps.halo.quaternion.copy(camera.quaternion)
+    const s = 1 + 0.12 * Math.sin(t * 5.2)
+    birdOps.halo.scale.set(s, s, 1)
+    birdOps.halo.material.color.setHex(hot ? 0xff4d5e : 0xffa63d)
+    for (const [id, tag] of birdOps.tags) {
+      tag.visible = id === target.id
+      if (tag.visible) tag.position.set(target.x, target.y + 7.6, target.z)
+    }
+  } else {
+    birdOps.tether.visible = false
+    birdOps.halo.visible = false
+    for (const tag of birdOps.tags.values()) tag.visible = false
+  }
+  for (const hs of birdOps.hotspots) {
+    // Only the hover that is active (or about to start / just finished) shows
+    // its ring + "悬停让行 X s" tag; otherwise 3 hovers stack on top of each other.
+    const near = t >= (hs.t0 ?? hs.t) - 6 && t <= (hs.t1 ?? hs.t + 6) + 3
+    hs.ring.visible = near
+    hs.label.visible = near
+    if (!near) continue
+    const active = activeHover && Math.abs(hs.t - activeHover.t_hover) < 0.01
+    const s = active ? 1 + 0.16 * Math.sin(t * 6.2) : 1
+    hs.ring.scale.set(s, s, 1)
+    hs.ring.material.opacity = active ? 0.95 : 0.55
+  }
+}
+
 const clampNum = (v, a, b) => Math.min(b, Math.max(a, v))
 function angleDelta(target, current) {
   let d = target - current
@@ -2269,8 +2513,59 @@ function chasePoseAt(f, info, az = 0, lift = 0) {
   }
 }
 
+// Side-on "bird watch" rig: frames the UAV and the threatened bird together
+// (the old auto director cut to a small 2D top map at hover). Candidates orbit
+// the UAV↔bird midpoint starting from the side nearest the current camera, so
+// the move is a smooth pan around the pair; falls back to the normal chase if
+// no clear sight line exists.
+function birdWatchPose(f, info, bird) {
+  if (!bird || !camera) return null
+  const mx = f.x * 0.55 + bird.x * 0.45
+  const my = (f.y + 1.5) * 0.55 + (bird.y + 1.0) * 0.45 + 1.6
+  const mz = f.z * 0.55 + bird.z * 0.45
+  const dist = Math.hypot(bird.x - f.x, bird.y - f.y, bird.z - f.z)
+  const R = clampNum(23 + dist * 1.65, 27, 56)
+  const camH = 9 + Math.min(info.agl || 12, 40) * 0.22
+  const brg = Math.atan2(bird.x - f.x, bird.z - f.z)
+  const curAng = Math.atan2(camera.position.x - mx, camera.position.z - mz)
+  // Always look from the side of the UAV↔bird pair (perpendicular to their
+  // bearing) so the two never overlap along the view axis; keep the previous
+  // side as long as it is clear to avoid a 180° flip.
+  const sideA = brg + Math.PI / 2
+  const sideB = brg - Math.PI / 2
+  const ref = replayFlight.watchAng != null ? replayFlight.watchAng : curAng
+  const firstSide = Math.abs(angleDelta(sideA, ref)) <= Math.abs(angleDelta(sideB, ref)) ? sideA : sideB
+  const secondSide = firstSide === sideA ? sideB : sideA
+  const cand = [
+    { a: firstSide }, { a: secondSide },
+    { a: firstSide + 0.45 }, { a: firstSide - 0.45 },
+    { a: secondSide + 0.45 }, { a: secondSide - 0.45 },
+    { a: brg + Math.PI }, { a: brg }, { a: brg + 2.35 }, { a: brg - 2.35 },
+  ]
+  for (const { a } of cand) {
+    const camX = mx + Math.sin(a) * R
+    const camZ = mz + Math.cos(a) * R
+    let camY = cameraClearY(camX, camZ, my + camH)
+    camY = Math.max(camY, terrainAt(camX, camZ) + 5.2)
+    if (!sightLineClear(camX, camY, camZ, f.x, f.y + 1.6, f.z)) continue
+    if (!sightLineClear(camX, camY, camZ, bird.x, bird.y, bird.z)) continue
+    if (!sightLineClear(camX, camY, camZ, mx, my, mz, 0.8)) continue
+    replayFlight.camAz = 0
+    replayFlight.watchAng = a
+    return { camX, camY, camZ, lx: mx, ly: my, lz: mz, elev: my + camH, watch: true }
+  }
+  replayFlight.watchAng = null
+  return null
+}
+
 function chasePose(f, info) {
   const targetY = f.y + 2.2
+  // Auto bird-watch framing takes priority while a threatened bird is near;
+  // manual 3D view keeps the classic behind-the-UAV rig.
+  if (info.birdFocus) {
+    const w = birdWatchPose(f, info, info.birdFocus)
+    if (w) return w
+  }
   const prevAz = Number(replayFlight.camAz) || 0
   // Candidate rig azimuths: nominal behind-the-UAV shot first, then swing
   // around to either side. Among clear candidates prefer the smallest swing and
@@ -2329,6 +2624,33 @@ function applyReplayFrame(dt, snap = false, forceUi = false) {
   const agl = Math.max(0, f.y - terrainAt(f.x, f.z))
   const dtEff = Math.min(Math.max(dt, 0), 0.1) || 0.016
   const snapFlight = snap || replaySnapCam || !replayFlight.initialized
+
+  // ---- bird situation for this frame --------------------------------------
+  // Live bird positions (constant velocity, matching the backend), the nearest
+  // threat, the active hover bird and the auto bird-watch focus. The same data
+  // drives the 3D ops layer, the alert pill and the camera, so the visuals,
+  // HUD and the actual avoidance behaviour cannot drift apart.
+  // Visual birds follow birdMotion (deflection + 7.5 m orbit around the UAV),
+  // not the backend's constant-velocity forecast. All replay overlays, the
+  // alert and camera focus must use the same positions the models show.
+  const birdsNow = birdMotion ? birdMotion.at(t) : data.value?.birds?.length ? birdsAt(data.value, t) : []
+  let nearest = null
+  for (const b of birdsNow) {
+    const d = Math.hypot(b.x - f.x, b.y - (f.y + 1.0), b.z - f.z)
+    if (!nearest || d < nearest.d) nearest = { ...b, d }
+  }
+  const activeHover = (playbackModel.hovers || []).find((h) => t >= h.t_hover - 0.15 && t <= h.t1 + 0.15) || null
+  const hoverBird = activeHover ? birdsNow.find((b) => b.id === activeHover.bird_id) || null : null
+  let focusBird = null
+  if (replay.auto && mode.value !== 'xray' && !landing && !takeoff) {
+    const prev = replayFlight.watchId != null ? birdsNow.find((b) => b.id === replayFlight.watchId) : null
+    const prevD = prev ? Math.hypot(prev.x - f.x, prev.y - f.y, prev.z - f.z) : Infinity
+    if (hoverBird) focusBird = hoverBird
+    else if (prev && prevD < 38) focusBird = { ...prev, d: prevD }
+    else if (nearest && nearest.d < 30) focusBird = nearest
+  }
+  replayFlight.watchId = focusBird ? focusBird.id : null
+  if (!focusBird) replayFlight.watchAng = null
 
   // ---- attitude targets from the smooth flight state --------------------
   const speedH = Math.max(0, f.speedH)
@@ -2416,28 +2738,50 @@ function applyReplayFrame(dt, snap = false, forceUi = false) {
     droneTrail.geometry.setDrawRange(startIdx, Math.max(0, endIdx - startIdx))
   }
   syncReplayBirds(t, { dt: dtEff, snap: snapFlight })
+  updateBirdOps(f, t, birdsNow, hoverBird, nearest, activeHover)
 
   if (replay.auto && replayCues.length && mode.value !== 'xray') {
     const cue = cueAt(replayCues, t)
     if (cue && replay.view !== cue.view) replay.view = cue.view
   }
 
-  // ---- chase camera / FOV ------------------------------------------------
-  const pose = chasePose(f, { agl, hovering, takeoff, landing, t, speedH })
-  const fovT = landing ? 40.5 : hovering ? 39.5 : 40 + Math.min(9.5, speedH * 0.95)
+  // ---- chase / bird-watch camera + FOV ------------------------------------
+  const pose = chasePose(f, { agl, hovering, takeoff, landing, t, speedH, birdFocus: focusBird })
+  replayFlight.poseX = pose.camX; replayFlight.poseY = pose.camY; replayFlight.poseZ = pose.camZ
+  replayFlight.poseWatch = !!pose.watch
+  if (snapFlight) replayFlight.snaps = (replayFlight.snaps || 0) + 1
+  const fovT = pose.watch ? 46 : landing ? 40.5 : hovering ? 39.5 : 40 + Math.min(9.5, speedH * 0.95)
+  // Ease the camera a little more when entering/leaving bird-watch so a rig
+  // change reads as a smooth pan, not a jump.
+  const smoothCam = !!pose.watch || !!replayFlight.watchPose
+  replayFlight.watchPose = !!pose.watch
   if (snapFlight) {
     camera.position.set(pose.camX, pose.camY, pose.camZ)
     camLook.set(pose.lx, pose.ly, pose.lz)
     replayCamFov = fovT
     replaySnapCam = false
   } else if (dtEff > 0) {
-    const k = 1 - Math.exp(-dtEff * 3.2)
-    const ky = 1 - Math.exp(-dtEff * 4.8)
-    camera.position.x += (pose.camX - camera.position.x) * k
-    camera.position.y += (pose.camY - camera.position.y) * ky
-    camera.position.z += (pose.camZ - camera.position.z) * k
+    const oldX = camera.position.x
+    const oldY = camera.position.y
+    const oldZ = camera.position.z
+    const k = 1 - Math.exp(-dtEff * (smoothCam ? 2.3 : 3.4))
+    const ky = 1 - Math.exp(-dtEff * (smoothCam ? 3.2 : 4.8))
+    camera.position.x += (pose.camX - oldX) * k
+    camera.position.y += (pose.camY - oldY) * ky
+    camera.position.z += (pose.camZ - oldZ) * k
     camera.position.y = Math.max(camera.position.y, cameraClearY(camera.position.x, camera.position.z, terrainAt(camera.position.x, camera.position.z) + 4.5))
-    const kl = 1 - Math.exp(-dtEff * 5.6)
+    // Speed-limit the rig so a bird-watch target/focus change becomes a smooth
+    // pan instead of a visible teleport (normal chase is effectively unclamped).
+    const mx = camera.position.x - oldX
+    const my = camera.position.y - oldY
+    const mz = camera.position.z - oldZ
+    const md = Math.hypot(mx, my, mz)
+    const maxStep = dtEff * (smoothCam ? 32 : 90)
+    if (md > maxStep && md > 1e-6) {
+      const f = maxStep / md
+      camera.position.set(oldX + mx * f, oldY + my * f, oldZ + mz * f)
+    }
+    const kl = 1 - Math.exp(-dtEff * (smoothCam ? 4.2 : 5.6))
     camLook.x += (pose.lx - camLook.x) * kl
     camLook.y += (pose.ly - camLook.y) * kl
     camLook.z += (pose.lz - camLook.z) * kl
@@ -2457,9 +2801,24 @@ function applyReplayFrame(dt, snap = false, forceUi = false) {
     replayLastUi = now
     playT.value = t
     playSample.value = { x: f.x, y: f.y, z: f.z, heading: f.heading, t, speed: f.speed }
-    replayBirds.value = (birdMotion ? birdMotion.at(t) : birdsAt(data.value, t)).map((b) => ({ x: b.x, z: b.z, vx: b.vx || 0, vz: b.vz || 0 }))
+    replayBirds.value = (birdMotion ? birdMotion.at(t) : birdsAt(data.value, t)).map((b) => ({ x: b.x, y: b.y, z: b.z, vx: b.vx || 0, vz: b.vz || 0 }))
     replayAgl.value = Math.max(0, agl + (bobY || 0))
     replaySpeed.value = f.speed
+    if (hoverBird && activeHover) {
+      const d = Math.hypot(hoverBird.x - f.x, hoverBird.y - f.y, hoverBird.z - f.z)
+      const remain = Math.max(0, activeHover.t1 - t)
+      replayAlert.value = {
+        kind: 'hover', id: hoverBird.id, dist: d, remain, hot: d < 12,
+        text: `悬停让行 ${Math.max(1, Math.ceil(remain))} s · 飞鸟 #${hoverBird.id} ${d.toFixed(1)} m`,
+      }
+    } else if (nearest && nearest.d < 32) {
+      replayAlert.value = {
+        kind: 'near', id: nearest.id, dist: nearest.d, remain: 0, hot: nearest.d < 12,
+        text: `飞鸟 #${nearest.id} 接近 · ${nearest.d.toFixed(1)} m`,
+      }
+    } else {
+      replayAlert.value = null
+    }
     replayBehavior.value =
       phase === 'TAKEOFF' ? '起飞'
         : phase === 'LANDING' ? '降落'
@@ -2688,7 +3047,14 @@ function startReplay({ t = 0, playing = true, view = null, preserveSaved = false
   controls.enabled = false
   replay.active = true
   buildReplayTrail()
-  if (pathGroup) pathGroup.visible = false
+  buildBirdOps()
+  replayAlert.value = null
+  replayFlight.watchId = null
+  replayFlight.watchAng = null
+  replayFlight.watchPose = false
+  // Flight replay shows the behaviour-coloured route line (tube mesh hidden) so
+  // the drone's wait/detour reads against the route the bird is crossing.
+  if (pathGroup) pathGroup.visible = true
   if (sceneDecor) sceneDecor.visible = false
   if (searchGroup) searchGroup.visible = false
   if (directGroup) directGroup.visible = false
@@ -2696,6 +3062,7 @@ function startReplay({ t = 0, playing = true, view = null, preserveSaved = false
   if (droneGroup) droneGroup.visible = true
   if (droneTrail) droneTrail.visible = true
   if (xrayNow) syncReplayGroups()
+  else applyXrayVisibility()
   if (xrayNow && selectAt !== null && selectAt !== undefined) applyDefaultSelection({ atTime: startT })
   replaySnapCam = true
   replayFlight.camAz = 0
@@ -2728,6 +3095,11 @@ function stopReplay() {
   replaySpeed.value = 0
   if (dust) dust.reset()
   if (sceneDecor) sceneDecor.visible = true
+  disposeBirdOps()
+  replayAlert.value = null
+  replayFlight.watchId = null
+  replayFlight.watchAng = null
+  replayFlight.watchPose = false
   replayFlight.initialized = false
   replayFlight.camAz = 0
   replaySnapCam = true
@@ -2746,6 +3118,9 @@ function toggleReplayPlay() {
     replaySnapCam = true
     replayFlight.initialized = false
     replayFlight.camAz = 0
+    replayFlight.watchId = null
+  replayFlight.watchAng = null
+  replayFlight.watchPose = false
     if (replay.auto && replayCues.length && mode.value !== 'xray') {
       const cue = cueAt(replayCues, 0)
       if (cue) replay.view = cue.view
@@ -2762,6 +3137,9 @@ function seekReplay(t) {
   replaySnapCam = true
   replayFlight.initialized = false
   replayFlight.camAz = 0
+  replayFlight.watchId = null
+  replayFlight.watchAng = null
+  replayFlight.watchPose = false
   if (replay.auto && replayCues.length && mode.value !== 'xray') {
     const cue = cueAt(replayCues, replayTime)
     if (cue) replay.view = cue.view
@@ -2787,6 +3165,9 @@ function setReplayView(v) {
 function setReplayAuto() {
   if (!replay.active) return
   replay.auto = true
+  replayFlight.watchId = null
+  replayFlight.watchAng = null
+  replayFlight.watchPose = false
   if (replayCues.length) {
     const cue = cueAt(replayCues, replayTime)
     if (cue) replay.view = cue.view
@@ -2912,7 +3293,7 @@ function applyXrayVisibility() {
   // coloured trajectory line there (full tube returns in overview).
   if (pathGroup) {
     pathGroup.traverse((o) => {
-      if (o.isMesh) o.visible = !(replay.active && mode.value === 'xray')
+      if (o.isMesh) o.visible = !replay.active
     })
   }
   if (xrayCtl) {
@@ -4256,6 +4637,22 @@ input[type="checkbox"] { accent-color: #0b9b93; }
 }
 .replay-hud b { font-size: 13px; color: #122a39; font-weight: 700; }
 .replay-tag { color: #0b8d85; letter-spacing: 2px; font-size: 11px; font-weight: 600; }
+.replay-bird-alert {
+  position: absolute; top: 54px; left: 14px; z-index: 12;
+  display: flex; align-items: center; gap: 6px;
+  max-width: min(560px, calc(100% - 28px));
+  padding: 5px 11px; border-radius: 999px;
+  background: rgba(255, 247, 232, 0.96); border: 1px solid #ecc98f; color: #8a4b0c;
+  font-size: 11px; font-weight: 600; line-height: 1.4;
+  box-shadow: 0 5px 16px rgba(20, 50, 70, 0.14); backdrop-filter: blur(8px);
+}
+.replay-bird-alert .ba-icon { flex: none; font-size: 10px; color: #e08a1e; }
+.replay-bird-alert .ba-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.replay-bird-alert .ba-mode { flex: none; font-style: normal; font-size: 9px; color: #7b8f9d; border-left: 1px solid #e5d2af; padding-left: 6px; margin-left: 2px; white-space: nowrap; }
+.replay-bird-alert.near { background: rgba(255, 246, 229, 0.96); }
+.replay-bird-alert.hot { background: rgba(255, 239, 238, 0.97); border-color: #eeaaa6; color: #b8372f; }
+.replay-bird-alert.hot .ba-icon { color: #e24b4b; }
+.replay-bird-alert.hot .ba-mode { border-left-color: #ecc4c0; }
 .replay-overlay {
   position: absolute; inset: 0; z-index: 6;
   background: #f5f9fc;
@@ -4425,6 +4822,7 @@ input[type="checkbox"] { accent-color: #0b9b93; }
   .mode-switch { top: 10px; }
   .pick-state { top: 52px; }
   .replay-hud { top: 56px; left: 10px; }
+  .replay-bird-alert { top: 96px; left: 10px; max-width: calc(100% - 20px); }
   .replay-mini { width: 214px; height: 186px; right: 10px; bottom: 78px; }
   .replay-overlay.replay-top { padding: 54px 10px 80px; }
   .replay-overlay.replay-profile { padding: 54px 10px 80px; }
@@ -4471,6 +4869,8 @@ input[type="checkbox"] { accent-color: #0b9b93; }
   .mode-switch button { flex: 1; padding: 5px 4px; font-size: 10px; }
   .drawer-btn { top: 50px; height: 30px; padding: 0 8px; font-size: 11px; }
   .replay-hud { top: 88px; }
+  .replay-bird-alert { top: 128px; left: 8px; font-size: 10px; padding: 4px 8px; }
+  .replay-bird-alert .ba-mode { display: none; }
   .pick-state { top: 88px; }
   .panel { width: 94vw; padding: 12px; }
   .replay-bar { bottom: 6px; width: calc(100% - 8px); padding: 5px 6px; }
