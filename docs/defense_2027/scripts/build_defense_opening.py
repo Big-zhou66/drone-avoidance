@@ -448,91 +448,72 @@ add_notes(s, 3, "【约 55 秒】方法上采用五层架构：环境建模 → 
               "行为决策按净空/TTC 分级，映射直飞、绕行、爬升、悬停等待、返航五类原子行为，并有无解判据和低电/强风/感知受限/动态未消解的保护。"
               "当前原型只验证了静态规划与悬停让行的可行性；在线预测、滚动重规划和局部 ≤100 ms 是开题后重点，不把它说成已完成。")
 
-# =============================================================== 4 EXPERIMENT DATA
+# =============================================================== 4 EXPERIMENT / SIMULATION & MAP
 s = prs.slides.add_slide(prs.slide_layouts[6])
 add_rect(s, 0, 0, 13.333, 7.5, fill=WHITE)
 add_frame(s, 4)
-add_title_pill(s, "实验数据：预实验与可行性验证", 5.45)
+add_title_pill(s, "实验数据：无人机仿真与地图设计", 5.95)
 
-add_text(s, 0.83, 1.14, 8.3, 0.30,
-         [{"runs": [("预实验：", FONT, 11.5, True, NAVY),
-                    ("30 seeds × 260 树 / 8 建筑 / 2 禁飞区（无飞鸟静态基准）", FONT, 11.5, False, MUTED)]}],
-         margins=(0, 0, 0, 0))
-add_round_rect(s, 9.35, 1.10, 3.15, 0.36, fill=PALE_BLUE, radius=0.5)
-add_text(s, 9.35, 1.10, 3.15, 0.36,
-         [{"runs": [("正式实验：3 类场景 × ≥50 seeds", FONT, 9.8, True, DEEP_BLUE)], "align": PP_ALIGN.CENTER}],
+add_round_rect(s, 0.83, 1.14, 11.67, 0.48, CARD, radius=0.22)
+add_text(s, 1.04, 1.14, 11.25, 0.48,
+         [{"runs": [("研究方式：", FONT, 11.5, True, NAVY),
+                    ("仿真模拟（不涉实机）；本页说明仿真怎么做、地图怎么建；正式实验数据在开题后按任务书完成。", FONT, 11.5, False, BODY)]}],
          anchor=MSO_ANCHOR.MIDDLE, margins=(0, 0, 0, 0))
 
-tbl_shape = s.shapes.add_table(4, 6, Inches(0.83), Inches(1.56), Inches(8.25), Inches(1.98))
-tbl = tbl_shape.table
-tbl.first_row = False
-tbl.horz_banding = False
-widths = [1.68, 1.16, 1.16, 1.42, 1.42, 1.41]
-for i, w in enumerate(widths):
-    tbl.columns[i].width = Inches(w)
-tbl.rows[0].height = Inches(0.58)
-for i in range(1, 4):
-    tbl.rows[i].height = Inches(0.46)
-headers = ["方法", "严格成功率", "任务可行率", "平均最小净空", "平均路径长度", "平均飞行时间"]
-for j, h in enumerate(headers):
-    set_table_cell(tbl.cell(0, j), h, size=10.2, bold=True, color=WHITE, fill=NAVY)
-rows_data = [
-    ("3D A*（主方法）", "100%", "100%", "8.48 m", "512.6 m", "95.6 s", PALE_GREEN, DEEP_GREEN),
-    ("2.5D A*+APF", "73.3%", "30.0%", "8.17 m", "3141.8 m", "534.2 s", WHITE, INK),
-    ("纯 APF（无全局引导）", "0%", "0%", "—", "发散 / 多数超时", "—", PALE_RED, RGBColor(0xB8, 0x3C, 0x36)),
+sim_rows = [
+    ("① 地图与场景", "400 m × 400 m 山区地形（200×200 栅格、2 m 分辨率；山峰、山脊、垭口）",
+     "叠加 260 棵针叶树、8 栋建筑、2 个禁飞区；再加入 2–4 只飞鸟作为动态障碍。", CYAN),
+    ("② 无人机仿真", "3D A* 规划航迹 → 平滑 + 速度剖面，按速度/加速度/爬升/下降约束飞行",
+     "加入起降段、风场与电池能耗模型，按时间轴推进仿真并记录轨迹。", BLUE),
+    ("③ 动态与保护", "飞鸟进入航线 → 冲突预测 → 悬停让行 / 避让",
+     "低电、强风、感知受限、无解等失效场景 → 悬停或返航保护。", MID_CYAN),
+    ("④ 评价与计划", "指标：严格成功率、最小净空、路径长度、飞行时间、能耗",
+     "固定随机种子重复实验；正式按 3 类场景 ×≥50 seeds，并做消融 / 密度 / 参数敏感性。", GREEN),
 ]
-for i, row in enumerate(rows_data, start=1):
-    fill, c = row[-2], row[-1]
-    for j in range(6):
-        txt = row[j]
-        color = NAVY if j == 0 else c
-        bold = j == 0 or (i == 1 and j in (1, 2)) or (i == 3 and j in (1, 2))
-        set_table_cell(tbl.cell(i, j), txt, size=10.6 if j else 10.2, bold=bold, color=color, fill=fill,
-                       align=PP_ALIGN.LEFT if j == 0 else PP_ALIGN.CENTER)
+ys = [1.78, 2.86, 3.94, 5.02]
+for i, (title, line1, line2, color) in enumerate(sim_rows):
+    y = ys[i]
+    add_round_rect(s, 0.83, y, 7.62, 0.98, fill=WHITE, radius=0.05, line=BORDER)
+    add_rect(s, 0.83, y, 0.08, 0.98, fill=color)
+    add_text(s, 1.03, y + 0.09, 7.20, 0.28,
+             [{"runs": [(title, FONT, 12.3, True, color)]}], margins=(0, 0, 0, 0))
+    add_text(s, 1.03, y + 0.38, 7.20, 0.26,
+             [{"runs": [(line1, FONT, 10.5, True, BODY)]}], margins=(0, 0, 0, 0))
+    add_text(s, 1.03, y + 0.65, 7.20, 0.26,
+             [{"runs": [(line2, FONT, 10.2, False, MUTED)]}], margins=(0, 0, 0, 0))
 
-add_text(s, 0.83, 3.55, 8.25, 0.28,
-         [{"runs": [("平均能耗：3D A* 10.48 Wh ｜ 2.5D 78.19 Wh ｜ 纯 APF 多数超时，均值仅作反面参照", FONT, 8.8, False, FAINT)]}],
-         margins=(0, 0, 0, 0))
+CROP_MAP = crop_image(REPO / "planning_xray.png", ASSETS / "opening_map_stage.png", (24, 76, 1576, 972))
+yy = add_picture_card(s, CROP_MAP, 8.66, 1.78, 3.84, "仿真地图：山区地形 + 树障 + 禁飞区（规划过程）")
 
-add_text(s, 0.83, 3.88, 8.25, 0.30,
-         [{"runs": [("默认含鸟场景实跑（seed 20261210）：", FONT, 11.5, True, NAVY),
-                    ("4 只飞鸟 · 3 次 × 6 s 悬停 · 0 碰撞", FONT, 11.5, False, MUTED)]}],
-         margins=(0, 0, 0, 0))
-metrics = [("9.19 m", "最小三维净空"), ("588.35 m", "路径长度"), ("121.78 s", "飞行时间"), ("9.08 m", "动态最小间距")]
-for i, (val, lab) in enumerate(metrics):
-    x = 0.83 + i * 2.07
-    add_round_rect(s, x, 4.22, 1.92, 0.74, fill=CARD, radius=0.12)
-    add_rect(s, x, 4.22, 0.06, 0.74, fill=BLUE if i < 3 else GREEN)
-    add_text(s, x + 0.13, 4.27, 1.72, 0.34,
-             [{"runs": [(val, FONT, 13.5, True, NAVY)]}], margins=(0, 0, 0, 0))
-    add_text(s, x + 0.13, 4.62, 1.72, 0.26,
-             [{"runs": [(lab, FONT, 8.8, False, MUTED)]}], margins=(0, 0, 0, 0))
+add_round_rect(s, 8.66, yy + 0.08, 3.84, 1.56, fill=CARD, radius=0.05)
+add_text(s, 8.82, yy + 0.14, 3.52, 0.26,
+         [{"runs": [("地图分层", FONT, 10.2, True, NAVY)]}], margins=(0, 0, 0, 0))
+layer_rows = [
+    ("地形层：", "高程栅格 + 山峰 / 山脊 / 垭口", CYAN),
+    ("静态层：", "树冠 + 建筑 + 禁飞区", BLUE),
+    ("动态层：", "飞鸟（2–4 只，2–8 m/s）", MID_CYAN),
+    ("任务层：", "起点 / 终点 + 巡航高度", GREEN),
+]
+for j, (lead, txt, color) in enumerate(layer_rows):
+    add_round_rect(s, 8.82, yy + 0.43 + j * 0.27, 0.09, 0.09, fill=color, radius=0.5)
+    add_text(s, 8.99, yy + 0.36 + j * 0.27, 3.34, 0.24,
+             [{"runs": [(lead, FONT, 9.4, True, color), (txt, FONT, 9.4, False, BODY)]}], margins=(0, 0, 0, 0))
 
-add_text(s, 0.83, 5.10, 8.25, 0.80,
-         [{"runs": [("静态：", FONT, 10.3, True, INK), ("3D A* 严格 100% / 可行 100%，2.5D+APF 到达但可行率 30%，纯 APF 多数超时 → 验证 3D 规划路线可行。", FONT, 10.3, False, BODY)], "line_spacing": 1.14},
-          {"runs": [("动态/边界：", FONT, 10.3, True, INK), ("含鸟场景 3 次悬停全部消解；感知受限 80 m（5 seeds）全部到达；5 类失效保护回归通过（小样本，非最终结论）。", FONT, 10.3, False, BODY)], "space_before": 3, "line_spacing": 1.14}],
-         margins=(0, 0, 0, 0))
-
-yy = add_picture_card(s, CROP_HOVER, 9.35, 1.56, 3.15, "原型实拍：悬停让行 6 s（3D 回放）")
-add_round_rect(s, 9.35, yy + 0.08, 3.15, 1.48, fill=CARD, radius=0.05)
-add_text(s, 9.48, yy + 0.14, 2.90, 1.36,
-         [{"runs": [("数据说明", FONT, 10, True, NAVY)]},
-          {"runs": [("· 预实验：30 seeds 静态基准 + 含鸟单次实跑", FONT, 9.3, False, BODY)], "space_before": 2},
-          {"runs": [("· 感知 5 seeds、保护 5 类为小样本回归", FONT, 9.3, False, BODY)]},
-          {"runs": [("· 正式 3 场景 × ≥50 seeds 在开题后完成", FONT, 9.3, False, BODY)]}],
-         margins=(0, 0, 0, 0))
-
-add_round_rect(s, 0.83, 6.10, 11.67, 0.72, PALE_BLUE, radius=0.05)
-add_rect(s, 0.83, 6.10, 0.08, 0.72, fill=BLUE)
-add_text(s, 1.02, 6.13, 11.32, 0.66,
-         [{"runs": [("口径：", FONT, 9.3, True, NAVY),
-                    ("严格成功率 = 到达且 3D 最小净空 ≥5.5 m（安全 5.0 + 机体 0.5）；可行率另加动态/电量/风场/动力学；基线为无鸟静态 30 seeds，与默认含鸟单次实跑不可直接比；纯 APF 均值含超时仅作反面参照；正式实验按 3 类场景 ×≥50 seeds。", FONT, 9.3, False, BODY)]}],
+add_round_rect(s, 0.83, 6.12, 11.67, 0.78, PALE_BLUE, radius=0.05)
+add_rect(s, 0.83, 6.12, 0.08, 0.78, fill=BLUE)
+add_text(s, 1.02, 6.16, 11.32, 0.70,
+         [{"runs": [("当前原型：", FONT, 10.2, True, NAVY),
+                    ("已跑通 地图生成 → 3D 规划 → 飞行仿真 → 指标/回放 的闭环；", FONT, 10.2, False, BODY),
+                    ("开题后：", FONT, 10.2, True, DEEP_ORANGE),
+                    ("3 类场景 ×≥50 seeds 正式实验、在线预测与滚动重规划验证、消融与密度/参数敏感性实验。", FONT, 10.2, False, BODY)],
+           "line_spacing": 1.18}],
          anchor=MSO_ANCHOR.MIDDLE, margins=(0, 0, 0, 0))
-add_notes(s, 4, "【约 50 秒】实验数据分两块。第一块是无鸟静态基准，30 seeds、260 树、8 建筑、2 禁飞区：3D A* 严格成功率 100%、任务可行率 100%，平均净空 8.48 m、路径 512.6 m、95.6 s；"
-              "2.5D A*+APF 严格 73.3%、可行率只有 30%，说明它大量是到达但不可行；纯 APF 为 0%，多数超时，只作反面参照，能耗均值含超时不可直接比较。"
-              "第二块是默认含鸟场景单次实跑：4 只鸟、3 次 6 s 悬停、0 碰撞；最小三维净空 9.19 m、路径 588.35 m、飞行 121.78 s、动态最小间距 9.08 m。"
-              "注意这是预实验：基线无鸟、默认场景含鸟单次实跑，两者不可直接比；感知 80 m 的 5 个种子和 5 类失效保护是小样本回归；正式实验按任务书 3 类场景 ×≥50 seeds 完成。"
-              "平均能耗：3D 10.48 Wh，2.5D 78.19 Wh，纯 APF 均值含超时仅作反面参照。")
+add_notes(s, 4, "【约 45 秒】这一页按老师的意思不讲具体实验数据，主要说明仿真怎么做、地图怎么建。"
+              "地图是 400 m 见方、2 m 分辨率的三维山区地形，包含山峰、山脊、垭口，叠加 260 棵树、8 栋建筑和 2 个禁飞区，再加 2–4 只匀速直线飞鸟。"
+              "无人机仿真从 3D A* 航迹出发，做平滑和速度剖面，再按速度、加速度、爬升/下降约束以及风场、电池模型沿时间轴推进，起降也包含在内。"
+              "动态层做飞鸟冲突检测和悬停让行；低电、强风、感知受限、无解等进入悬停或返航保护。"
+              "评价指标是严格成功率、最小净空、路径、时间、能耗；固定随机种子重复，正式按 3 类场景 ×≥50 seeds，并做消融、密度和参数敏感性实验。"
+              "当前原型已经跑通地图生成→规划→仿真→回放的闭环，开题后在此基础上做正式实验与在线预测/滚动重规划验证。")
 
 # =============================================================== 5 REFERENCES
 s = prs.slides.add_slide(prs.slide_layouts[6])
